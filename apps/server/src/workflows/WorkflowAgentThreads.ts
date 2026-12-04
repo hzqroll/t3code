@@ -1,3 +1,6 @@
+import { Development, DEVELOPMENT_WORKFLOW } from "../codeagent/Development.ts";
+import { ROLE_THREAD_PREFIX, StageAccess } from "../codeagent/StageAccess.ts";
+import { STAGE_WORKFLOW } from "../codeagent/StageDispatch.ts";
 // Agent steps as threads: a step's turn is an ordinary thread turn that was asked for a result.
 import {
   CommandId,
@@ -61,6 +64,8 @@ const failed = (reason: string) => (cause: unknown) =>
   });
 
 const make = Effect.gen(function* () {
+  const roleAccess = yield* Effect.serviceOption(StageAccess);
+  const development = yield* Effect.serviceOption(Development);
   const threads = yield* ThreadManagement.ThreadManagementService;
   const launches = yield* ThreadLaunch.ThreadLaunchService;
   const projects = yield* ProjectService.ProjectService;
@@ -156,7 +161,56 @@ const make = Effect.gen(function* () {
 
   const agents = WorkflowAgents.of({
     start: Effect.fn("WorkflowAgentThreads.start")(function* (input) {
-      const id = yield* idOf(input.key);
+      const baseId = yield* idOf(input.key);
+      const isStage = input.origin.workflow === STAGE_WORKFLOW;
+      const id = isStage ? ROLE_THREAD_PREFIX + baseId.slice("workflow:".length) : baseId;
+      let continuation = input.thread;
+      let launchThread = id;
+      if (input.origin.workflow === DEVELOPMENT_WORKFLOW) {
+        if (Option.isNone(development) || input.environment || input.launch?.workspace)
+          return yield* new WorkflowAgentError({
+            reason: "This task requires its authorized local workspace.",
+          });
+        const assigned = yield* development.value
+          .beforeLaunch(
+            input.origin.runId,
+            input.project,
+            input.model?.instanceId,
+            input.model?.model,
+            input.thread,
+          )
+          .pipe(Effect.mapError(failed("Could not verify the development assignment")));
+        launchThread = assigned.thread;
+        if (
+          assigned.resume &&
+          (yield* threads
+            .getThreadShell(ThreadId.make(launchThread))
+            .pipe(Effect.mapError(failed("Could not read the assigned thread")))) !== null
+        )
+          continuation = launchThread;
+      }
+      if (isStage) {
+        if (
+          Option.isNone(roleAccess) ||
+          input.thread ||
+          input.environment ||
+          input.launch?.workspace
+        )
+          return yield* new WorkflowAgentError({
+            reason: "This stage requires its isolated local runtime.",
+          });
+        const assignedThread = yield* roleAccess.value
+          .beforeLaunch(
+            input.origin.runId,
+            id,
+            input.project,
+            input.model?.instanceId,
+            input.model?.model,
+          )
+          .pipe(Effect.mapError(failed("Could not verify the stage execution policy")));
+        // A retry has a new turn key, but the approved attempt owns one thread.
+        if (assignedThread !== id) continuation = assignedThread;
+      }
       const environment = elsewhere(input.environment);
       if (environment !== undefined) return yield* linked.start(input, environment, id, here);
       const commandId = CommandId.make(id);
@@ -164,15 +218,15 @@ const make = Effect.gen(function* () {
       const outputSchema =
         input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema };
 
-      if (input.thread !== undefined) {
+      if (continuation !== undefined) {
         if (input.launch !== undefined) return yield* launchOnContinue;
-        const threadId = ThreadId.make(input.thread);
+        const threadId = ThreadId.make(continuation);
         const shell = yield* threads
           .getThreadShell(threadId)
           .pipe(Effect.mapError(failed("Could not read the thread to continue")));
         if (shell === null || shell.deletedAt !== null) {
           return yield* new WorkflowAgentError({
-            reason: `Thread ${input.thread} no longer exists, so it cannot be continued.`,
+            reason: `Thread ${continuation} no longer exists, so it cannot be continued.`,
           });
         }
         const sent = yield* threads
@@ -223,7 +277,7 @@ const make = Effect.gen(function* () {
       const launched = yield* launches
         .launch({
           commandId,
-          threadId: ThreadId.make(id),
+          threadId: ThreadId.make(launchThread),
           projectId,
           title: input.title,
           titleRenamed: true,

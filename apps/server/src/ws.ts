@@ -68,6 +68,7 @@ import {
   OrchestrationSearchThreadsError,
   OrchestrationV2SearchThreadError,
   OrchestrationGetTurnDiffError,
+  CODE_AGENT_PROTOCOL_VERSION,
   ORCHESTRATION_V2_WS_METHODS,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   CLIENT_CAPABILITIES_QUERY_PARAM,
@@ -255,6 +256,15 @@ import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import * as CodeAgentReview from "./codeagent/Review.ts";
+import { Development as CodeAgentDevelopment } from "./codeagent/Development.ts";
+import { Deployment as CodeAgentDeployment } from "./codeagent/Deployment.ts";
+import { FinalAcceptance } from "./codeagent/FinalAcceptance.ts";
+import { Governance } from "./codeagent/Governance.ts";
+import { Delivery } from "./codeagent/Delivery.ts";
+import { CandidateValidation } from "./codeagent/CandidateValidation.ts";
+import { CodeAgentRequestError } from "@t3tools/contracts";
+import { StageWorkbench } from "./codeagent/StageWorkbench.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as DefectReporter from "./observability/DefectReporter.ts";
@@ -1634,6 +1644,20 @@ export const layerWsRpc = (
         yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
       const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+      const ownerReview = yield* CodeAgentReview.Review;
+      const stageWorkbench = yield* StageWorkbench;
+      const development = yield* Effect.serviceOption(CodeAgentDevelopment);
+      const caDeployment = yield* Effect.serviceOption(CodeAgentDeployment);
+      const caFinalAcceptance = yield* Effect.serviceOption(FinalAcceptance);
+      const caGovernance = yield* Effect.serviceOption(Governance);
+      const caDelivery = yield* Effect.serviceOption(Delivery);
+      const candidateValidation = yield* Effect.serviceOption(CandidateValidation);
+      const unavailableDevelopment = Effect.fail(
+        new CodeAgentRequestError({
+          reason: "stage-unavailable",
+          message: "This host does not support codeAgent development.",
+        }),
+      );
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
       yield* Effect.addFinalizer(() =>
@@ -2529,6 +2553,80 @@ export const layerWsRpc = (
         [WS_METHODS.scheduledTasksGetWebhookDelivery]: (input) =>
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.getWebhookDelivery(input)),
+          ),
+        [WS_METHODS.codeAgentEvidence]: ({ attemptId, receipt }) =>
+          stageWorkbench.readEvidence(currentSession, attemptId, receipt),
+        [WS_METHODS.codeAgentStages]: () => stageWorkbench.list(currentSession, workflows),
+        [WS_METHODS.codeAgentDevelopment]: () =>
+          Option.isSome(development)
+            ? development.value.read(currentSession)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentDevelopmentWrite]: (input) =>
+          Option.isSome(development)
+            ? development.value.write(currentSession, input, workflows)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentStartStage]: (input) =>
+          stageWorkbench.start(currentSession, input, workflows),
+        [WS_METHODS.codeAgentDeploymentRead]: (input) =>
+          Option.isSome(caDeployment)
+            ? caDeployment.value.read(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentDeploymentWrite]: (input) =>
+          Option.isSome(caDeployment)
+            ? caDeployment.value.write(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentDependencyPreview]: (input) =>
+          Option.isSome(development)
+            ? development.value.previewDependency(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentAcceptanceRead]: (input) =>
+          Option.isSome(caFinalAcceptance)
+            ? caFinalAcceptance.value.read(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentAcceptanceWrite]: (input) =>
+          Option.isSome(caFinalAcceptance)
+            ? caFinalAcceptance.value.write(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentGovernanceRead]: (input) =>
+          Option.isSome(caGovernance)
+            ? caGovernance.value.read(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentGovernanceWrite]: (input) =>
+          Option.isSome(caGovernance)
+            ? caGovernance.value.write(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentDeliveryRead]: (input) =>
+          Option.isSome(caDelivery)
+            ? caDelivery.value.read(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentDeliveryReconcile]: (input) =>
+          Option.isSome(caDelivery)
+            ? caDelivery.value.reconcile(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentValidationRun]: (input) =>
+          Option.isSome(candidateValidation)
+            ? candidateValidation.value.run(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentValidationList]: ({ requestId }) =>
+          Option.isSome(candidateValidation)
+            ? candidateValidation.value.list(currentSession, requestId)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentValidationImage]: ({ id }) =>
+          Option.isSome(candidateValidation)
+            ? candidateValidation.value.image(currentSession, id)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentReview]: () => ownerReview.read(currentSession),
+        [WS_METHODS.codeAgentClaim]: ({ code }) => ownerReview.claim(currentSession, code),
+        [WS_METHODS.codeAgentInvite]: () => ownerReview.invite(currentSession),
+        [WS_METHODS.codeAgentUnpair]: () => ownerReview.unpair(currentSession),
+        [WS_METHODS.codeAgentRevise]: (input) => ownerReview.revise(currentSession, input),
+        [WS_METHODS.codeAgentDecide]: (input) => ownerReview.decide(currentSession, input),
+        [WS_METHODS.codeAgentStatus]: () =>
+          serverEnvironment.getEnvironmentId.pipe(
+            Effect.map((environmentId) => ({
+              environmentId,
+              protocolVersion: CODE_AGENT_PROTOCOL_VERSION,
+            })),
           ),
         [WS_METHODS.serverProbe]: (_input) =>
           Effect.map(DateTime.now, (now) => ({ serverTime: DateTime.formatIso(now) })),
@@ -4002,6 +4100,14 @@ export const layer = Layer.unwrap(
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
+    const ownerReview = yield* CodeAgentReview.Review;
+    const stageWorkbench = yield* StageWorkbench;
+    const development = yield* Effect.serviceOption(CodeAgentDevelopment);
+    const caDeployment = yield* Effect.serviceOption(CodeAgentDeployment);
+    const caFinalAcceptance = yield* Effect.serviceOption(FinalAcceptance);
+    const caGovernance = yield* Effect.serviceOption(Governance);
+    const caDelivery = yield* Effect.serviceOption(Delivery);
+    const candidateValidation = yield* Effect.serviceOption(CandidateValidation);
     const peerLinks = yield* PeerLinks.PeerLinks;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
@@ -4088,6 +4194,30 @@ export const layer = Layer.unwrap(
               Layer.provide(DefectReporter.layer),
               Layer.provide(AcpRegistrySessions.layer),
               Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(CodeAgentReview.Review, ownerReview),
+                  Layer.succeed(StageWorkbench, stageWorkbench),
+                  Option.isSome(development)
+                    ? Layer.succeed(CodeAgentDevelopment, development.value)
+                    : Layer.empty,
+                  Option.isSome(caDeployment)
+                    ? Layer.succeed(CodeAgentDeployment, caDeployment.value)
+                    : Layer.empty,
+                  Option.isSome(caFinalAcceptance)
+                    ? Layer.succeed(FinalAcceptance, caFinalAcceptance.value)
+                    : Layer.empty,
+                  Option.isSome(caGovernance)
+                    ? Layer.succeed(Governance, caGovernance.value)
+                    : Layer.empty,
+                  Option.isSome(caDelivery)
+                    ? Layer.succeed(Delivery, caDelivery.value)
+                    : Layer.empty,
+                  Option.isSome(candidateValidation)
+                    ? Layer.succeed(CandidateValidation, candidateValidation.value)
+                    : Layer.empty,
+                ),
+              ),
               // Installs outlive the connection that started them and lock across clients.
               Layer.provide(
                 Layer.succeed(

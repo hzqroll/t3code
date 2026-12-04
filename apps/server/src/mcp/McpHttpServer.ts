@@ -1,3 +1,4 @@
+import { ROLE_THREAD_PREFIX, StageAccess } from "../codeagent/StageAccess.ts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -1384,6 +1385,7 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
   registration: Effect.Effect<A, E, R>,
 ) {
   const server = yield* McpServer.McpServer;
+  const roleAccess = yield* Effect.serviceOption(StageAccess);
   const tracingServer = McpServer.McpServer.of({
     ...server,
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
@@ -1401,7 +1403,31 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                 "mcp.tool.name": name,
               },
             },
-            () => options.handle(payload),
+            () =>
+              Effect.gen(function* () {
+                const invocation = Option.getOrUndefined(
+                  yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+                );
+                const threadId = invocation?.thread?.threadId;
+                if (threadId?.startsWith(ROLE_THREAD_PREFIX)) {
+                  const allowed =
+                    Option.isSome(roleAccess) &&
+                    (yield* roleAccess.value
+                      .allow(threadId, resolveT3McpToolId(name) ?? name, payload)
+                      .pipe(Effect.orElseSucceed(() => false)));
+                  if (!allowed)
+                    return new McpSchema.CallToolResult({
+                      isError: true,
+                      content: [
+                        {
+                          type: "text",
+                          text: "This tool is outside the assigned role's permissions.",
+                        },
+                      ],
+                    });
+                }
+                return yield* options.handle(payload);
+              }),
           ),
       });
     }),

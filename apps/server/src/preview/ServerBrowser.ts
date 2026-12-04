@@ -3121,6 +3121,16 @@ const make = Effect.gen(function* () {
     deadlineMs: number,
   ) => {
     const input = request.input;
+    if (
+      typeof input === "object" &&
+      input !== null &&
+      "expectedPageUrl" in input &&
+      input.expectedPageUrl !== tab.page.url()
+    ) {
+      throw new BrowserControlInterrupted({
+        message: "The browser has left the assigned review page.",
+      });
+    }
     switch (request.operation) {
       case "navigate": {
         const navigateInput = input as PreviewAutomationNavigateInput;

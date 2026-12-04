@@ -89,6 +89,13 @@ export type ServerSelfUpdateCapability = typeof ServerSelfUpdateCapability.Type;
 export const ExecutionEnvironmentCapabilities = Schema.Struct({
   repositoryIdentity: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   connectionProbe: Schema.optionalKey(Schema.Boolean),
+  codeAgentStatus: Schema.optionalKey(Schema.Boolean),
+  codeAgentReview: Schema.optionalKey(Schema.Boolean),
+  codeAgentStages: Schema.optionalKey(Schema.Boolean),
+  codeAgentDevelopment: Schema.optionalKey(Schema.Boolean),
+  codeAgentAcceptance: Schema.optionalKey(Schema.Boolean),
+  codeAgentDependencyPreview: Schema.optionalKey(Schema.Boolean),
+  codeAgentValidation: Schema.optionalKey(Schema.Boolean),
   /** A DPoP session from a pairing link renews at /oauth/token; pair with a bearer where absent. */
   accessTokenRenewal: Schema.optionalKey(Schema.Boolean),
   attachmentUploads: Schema.optionalKey(Schema.Boolean),

@@ -158,6 +158,23 @@ describe("CodexAdapterV2 assistant message streaming", () => {
 });
 
 describe("CodexAdapterV2 runtime policy", () => {
+  it.effect("keeps the assigned native permissions when a role runs a turn", () =>
+    Effect.gen(function* () {
+      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId: "role-thread",
+        useRolePermissions: true,
+        codexInput: [{ type: "text", text: "Review the test page." }],
+        runtimePolicy: {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/workspace",
+        },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      });
+      assert.equal(params.approvalPolicy, "never");
+      assert.notProperty(params, "sandboxPolicy");
+    }),
+  );
   it.effect("routes subscription-sharing subagents through T3 delegation", () =>
     Effect.gen(function* () {
       const build = (subscriptionSharing: boolean) =>

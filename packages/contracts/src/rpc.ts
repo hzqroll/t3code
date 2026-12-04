@@ -48,9 +48,44 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
 import {
+  CodeAgentDecideInput,
+  CodeAgentStages,
+  CodeAgentStartStage,
+  CodeAgentPairing,
+  CodeAgentReceipt,
+  CodeAgentRequestError,
+  CodeAgentReview,
+  CodeAgentReviseInput,
+} from "./codeAgent.ts";
+import {
+  CodeAgentDependencyPreviewInput,
+  CodeAgentDependencyPreview,
+  CodeAgentDevelopmentCommand,
+  CodeAgentDevelopmentState,
+} from "./codeAgentDevelopment.ts";
+import {
+  CodeAgentAcceptanceQuery,
+  CodeAgentAcceptanceCommand,
+  CodeAgentAcceptanceReport,
+} from "./codeAgentAcceptance.ts";
+import {
+  CodeAgentGovernanceQuery,
+  CodeAgentGovernanceCommand,
+  CodeAgentGovernanceState,
+} from "./codeAgentGovernance.ts";
+import {
+  CodeAgentDeploymentQuery,
+  CodeAgentDeploymentWrite,
+  CodeAgentDeploymentReport,
+  CodeAgentDeliveryInput,
+  CodeAgentDeliveryReport,
+} from "./codeAgentDelivery.ts";
+import { CodeAgentValidationReceipt, CodeAgentValidationRun } from "./codeAgentValidation.ts";
+import {
   EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
+  PositiveInt,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -603,6 +638,30 @@ export const WS_METHODS = {
   deviceDetail: "device.detail",
   deviceAction: "device.action",
 
+  codeAgentStatus: "codeAgent.status",
+  codeAgentReview: "codeAgent.review",
+  codeAgentClaim: "codeAgent.owner.claim",
+  codeAgentInvite: "codeAgent.owner.invite",
+  codeAgentUnpair: "codeAgent.owner.unpair",
+  codeAgentRevise: "codeAgent.artifact.revise",
+  codeAgentDecide: "codeAgent.decision.submit",
+  codeAgentEvidence: "codeAgent.evidence.read",
+  codeAgentStages: "codeAgent.stages",
+  codeAgentStartStage: "codeAgent.stage.start",
+  codeAgentDevelopment: "codeAgent.development.read",
+  codeAgentDevelopmentWrite: "codeAgent.development.write",
+  codeAgentDependencyPreview: "codeAgent.development.previewDependency",
+  codeAgentAcceptanceRead: "codeAgent.acceptance.read",
+  codeAgentAcceptanceWrite: "codeAgent.acceptance.write",
+  codeAgentGovernanceRead: "codeAgent.governance.read",
+  codeAgentGovernanceWrite: "codeAgent.governance.write",
+  codeAgentDeploymentRead: "codeAgent.deployment.read",
+  codeAgentDeploymentWrite: "codeAgent.deployment.write",
+  codeAgentDeliveryRead: "codeAgent.delivery.read",
+  codeAgentDeliveryReconcile: "codeAgent.delivery.reconcile",
+  codeAgentValidationRun: "codeAgent.validation.run",
+  codeAgentValidationList: "codeAgent.validation.list",
+  codeAgentValidationImage: "codeAgent.validation.image",
   serverProbe: "server.probe",
   serverGetConfig: "server.getConfig",
   serverGetNpmRelease: "server.getNpmRelease",
@@ -782,6 +841,17 @@ const WsServerRemoveKeybindingRpc = Rpc.make(WS_METHODS.serverRemoveKeybinding, 
   error: Schema.Union([KeybindingsConfigError, EnvironmentAuthorizationError]),
 });
 
+export const CODE_AGENT_PROTOCOL_VERSION = 1;
+
+const WsCodeAgentStatusRpc = Rpc.make(WS_METHODS.codeAgentStatus, {
+  payload: Schema.Struct({}),
+  success: Schema.Struct({
+    environmentId: EnvironmentId,
+    protocolVersion: PositiveInt,
+  }),
+  error: EnvironmentAuthorizationError,
+});
+
 const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
   payload: Schema.Struct({}),
   success: Schema.Struct({
@@ -789,6 +859,125 @@ const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
   }),
   error: EnvironmentAuthorizationError,
 });
+
+const codeAgentError = Schema.Union([EnvironmentAuthorizationError, CodeAgentRequestError]);
+const codeAgentReviewRpcs = [
+  Rpc.make(WS_METHODS.codeAgentDependencyPreview, {
+    payload: CodeAgentDependencyPreviewInput,
+    success: CodeAgentDependencyPreview,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentAcceptanceRead, {
+    payload: CodeAgentAcceptanceQuery,
+    success: CodeAgentAcceptanceReport,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentAcceptanceWrite, {
+    payload: CodeAgentAcceptanceCommand,
+    success: CodeAgentAcceptanceReport,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentGovernanceRead, {
+    payload: CodeAgentGovernanceQuery,
+    success: CodeAgentGovernanceState,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentGovernanceWrite, {
+    payload: CodeAgentGovernanceCommand,
+    success: CodeAgentGovernanceState,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentDeploymentRead, {
+    payload: CodeAgentDeploymentQuery,
+    success: CodeAgentDeploymentReport,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentDeploymentWrite, {
+    payload: CodeAgentDeploymentWrite,
+    success: CodeAgentDeploymentReport,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentDeliveryRead, {
+    payload: CodeAgentDeliveryInput,
+    success: Schema.NullOr(CodeAgentDeliveryReport),
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentDeliveryReconcile, {
+    payload: CodeAgentDeliveryInput,
+    success: CodeAgentDeliveryReport,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentValidationRun, {
+    payload: CodeAgentValidationRun,
+    success: CodeAgentValidationReceipt,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentValidationList, {
+    payload: Schema.Struct({ requestId: TrimmedNonEmptyString }),
+    success: Schema.Array(CodeAgentValidationReceipt),
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentValidationImage, {
+    payload: Schema.Struct({ id: TrimmedNonEmptyString }),
+    success: Schema.Struct({ data: Schema.String, sha256: Schema.String }),
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentDevelopment, {
+    payload: Schema.Struct({}),
+    success: CodeAgentDevelopmentState,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentDevelopmentWrite, {
+    payload: CodeAgentDevelopmentCommand,
+    success: Schema.Struct({ id: Schema.String }),
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentEvidence, {
+    payload: Schema.Struct({ attemptId: TrimmedNonEmptyString, receipt: TrimmedNonEmptyString }),
+    success: Schema.Struct({ data: Schema.String, sha256: Schema.String }),
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentStages, {
+    payload: Schema.Struct({}),
+    success: CodeAgentStages,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentStartStage, {
+    payload: CodeAgentStartStage,
+    success: Schema.String,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentReview, {
+    payload: Schema.Struct({}),
+    success: CodeAgentReview,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentClaim, {
+    payload: Schema.Struct({ code: TrimmedNonEmptyString.check(Schema.isMaxLength(128)) }),
+    success: Schema.Void,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentInvite, {
+    payload: Schema.Struct({}),
+    success: CodeAgentPairing,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentUnpair, {
+    payload: Schema.Struct({}),
+    success: Schema.Void,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentRevise, {
+    payload: CodeAgentReviseInput,
+    success: PositiveInt,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentDecide, {
+    payload: CodeAgentDecideInput,
+    success: CodeAgentReceipt,
+    error: codeAgentError,
+  }),
+] as const;
 
 const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
   payload: Schema.Struct({}),
@@ -2620,6 +2809,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsIssueTrackersConnectRpc,
   WsIssueTrackersBindProjectRpc,
   WsGuestShareCreateRpc,
+  WsCodeAgentStatusRpc,
+  ...codeAgentReviewRpcs,
   WsServerProbeRpc,
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,

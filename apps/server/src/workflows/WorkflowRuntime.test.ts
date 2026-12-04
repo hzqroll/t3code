@@ -560,6 +560,7 @@ it.live("the folder watch reloads a workflow when only a helper in a subfolder c
   Effect.gen(function* () {
     const { at, directory, fileSystem } = yield* setup();
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const resultFile = yield* fileSystem.makeTempFileScoped();
     yield* fileSystem.remove(at("hold.ts"));
     yield* fileSystem.makeDirectory(at("helpers"));
     yield* fileSystem.writeFileString(at("helpers/version.ts"), "export const version = 1;\n");
@@ -575,7 +576,7 @@ it.live("the folder watch reloads a workflow when only a helper in a subfolder c
       import * as Layer from "effect/Layer";
       import * as WorkflowRuntime from ${JSON.stringify(new URL("./WorkflowRuntime.ts", import.meta.url).href)};
       import * as Workflows from ${JSON.stringify(new URL("./Workflows.ts", import.meta.url).href)};
-      const directory = process.argv.at(-1);
+      const directory = process.argv.at(-2);
       const builds = [];
       let waiting;
       const built = (tag) =>
@@ -608,23 +609,29 @@ it.live("the folder watch reloads a workflow when only a helper in a subfolder c
         yield* Effect.promise(() => reloaded);
         return builds;
       });
-      console.log(JSON.stringify(await Effect.runPromise(Effect.scoped(Effect.provide(program, NodeServices.layer)))));
+      const result = await Effect.runPromise(Effect.scoped(Effect.provide(program, NodeServices.layer)));
+      NodeFS.writeFileSync(process.argv.at(-1), JSON.stringify(result));
       process.exit(0);
     `;
     const child = yield* spawner.spawn(
-      ChildProcess.make(process.execPath, ["--input-type=module", "--eval", watched, directory], {
-        cwd: import.meta.dirname,
-      }),
+      ChildProcess.make(
+        process.execPath,
+        ["--input-type=module", "--eval", watched, directory, resultFile],
+        {
+          cwd: import.meta.dirname,
+        },
+      ),
     );
-    const [stdout, stderr] = yield* Effect.all(
+    const [stdout, stderr, exitCode] = yield* Effect.all(
       [
         child.stdout.pipe(Stream.decodeText(), Stream.mkString),
         child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+        child.exitCode,
       ],
       { concurrency: "unbounded" },
     );
-    // Logs share stdout, so the result is its last line.
-    const builds = JSON.parse(stdout.trim().split("\n").at(-1) || "[]");
+    assert.strictEqual(exitCode, 0, stdout + stderr);
+    const builds = JSON.parse(yield* fileSystem.readFileString(resultFile));
     assert.deepStrictEqual(builds.at(-1), ["demo@2", "ready@1"], stderr);
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

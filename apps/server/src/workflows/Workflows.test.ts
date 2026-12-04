@@ -1,3 +1,6 @@
+import * as CodeAgentDatabase from "../codeagent/Database.ts";
+import * as CodeAgentStages from "../codeagent/StageDispatch.ts";
+import { stageWorkflow } from "../codeagent/stageWorkflow.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
@@ -4505,4 +4508,77 @@ it.effect("one run moving sends a watcher an update about that run, not the whol
       }).pipe(Effect.scoped),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "codeAgent recovers the same versioned host run after both databases reopen without a delivery receipt",
+  () =>
+    Effect.gen(function* () {
+      const { boot } = yield* harness();
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const domain = CodeAgentStages.layer.pipe(
+        Layer.provideMerge(CodeAgentDatabase.layerAt(directory)),
+        Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
+      );
+      const definition = stageWorkflow(
+        () =>
+          Effect.fail(
+            new CodeAgentStages.StageError({
+              message: "The isolated test provider is unavailable.",
+            }),
+          ),
+        () => Effect.void,
+      );
+      const { id, first } = yield* boot(
+        Effect.gen(function* () {
+          const host = yield* Workflows.Workflows;
+          return yield* Effect.gen(function* () {
+            const sql = yield* CodeAgentDatabase.Database;
+            const stages = yield* CodeAgentStages.StageDispatch;
+            const bodyHash = "b".repeat(64);
+            yield* sql`INSERT INTO artifact_revision VALUES(1,${bodyHash},'Server lifecycle sample',9999999999999)`;
+            yield* sql`INSERT INTO owner_session_grant VALUES('web','owner','global',9999999999999,NULL)`;
+            yield* sql`INSERT INTO approval_decision VALUES(1,'decision','approve','',1,'owner','web')`;
+            const id = yield* stages.prepare({
+              revision: 1,
+              bodyHash,
+              role: "author",
+              generation: 1,
+              project: "sample",
+              instanceId: "isolated",
+              model: "local",
+              policyId: "author-v1",
+            });
+            const { runId: first } = yield* host.start(
+              CodeAgentStages.STAGE_WORKFLOW,
+              { attemptId: id },
+              { version: 1, idempotencyKey: id },
+            );
+            assert.isNull((yield* stages.get(id)).hostRunId);
+            return { id, first };
+          }).pipe(Effect.provide(domain));
+        }),
+        [definition],
+      );
+      yield* boot(
+        Effect.gen(function* () {
+          const host = yield* Workflows.Workflows;
+          yield* Effect.gen(function* () {
+            const stages = yield* CodeAgentStages.StageDispatch;
+            yield* stages.recover();
+            assert.equal((yield* stages.get(id)).hostRunId, first);
+            assert.equal((yield* host.get(first)).run.version, 1);
+            assert.equal(
+              (yield* host.list()).filter(
+                (item) => item.workflow === CodeAgentStages.STAGE_WORKFLOW,
+              ).length,
+              1,
+            );
+            assert.deepEqual(yield* stages.recover(), []);
+          }).pipe(Effect.provide(domain));
+        }),
+        [definition],
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

@@ -1,3 +1,5 @@
+import { ROLE_THREAD_PREFIX } from "../codeagent/StageAccess.ts";
+import { Evidence } from "../codeagent/Evidence.ts";
 import {
   PREVIEW_AUTOMATION_V1_OPERATIONS,
   PreviewAutomationClientDisconnectedError,
@@ -370,6 +372,7 @@ const classifyResponseError = (
 };
 
 export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
+  const evidence = yield* Effect.serviceOption(Evidence);
   const random = yield* SecureRandom.SecureRandom;
   const state = yield* SynchronizedRef.make<BrokerState>({
     clients: new Map(),
@@ -527,6 +530,9 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
   const invoke = Effect.fn("PreviewAutomationBroker.invoke")(function* <A = unknown>(
     input: Parameters<PreviewAutomationBroker["Service"]["invoke"]>[0],
   ): Effect.fn.Return<A, PreviewAutomationError> {
+    const protectedRole = input.scope.thread.threadId.startsWith(ROLE_THREAD_PREFIX);
+    const suitable = (host: ClientConnection) =>
+      !protectedRole || (host.preferred && host.clientId === SERVER_BROWSER_AUTOMATION_CLIENT_ID);
     const deferred = yield* Deferred.make<unknown, PreviewAutomationError>();
     const route = yield* SynchronizedRef.modify(state, (current) => {
       const assignments = new Map(
@@ -541,7 +547,9 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       const assignmentKey = hostAssignmentKey(input.scope);
       const assigned = assignments.get(assignmentKey);
       const assignedConnection = assigned ? current.clients.get(assigned.clientId) : undefined;
-      const hasLiveAssignment = assignedConnection?.environmentId === input.scope.environmentId;
+      const hasLiveAssignment =
+        assignedConnection?.environmentId === input.scope.environmentId &&
+        suitable(assignedConnection);
       // Pin interactions to one desktop runtime so cookie/DOM state cannot jump between hosts.
       const ownsTargetTab = (host: ClientConnection, visibleOnly = false) =>
         host.liveTabs.some(
@@ -558,6 +566,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
             : Array.from(current.clients.values())
                 .filter(
                   (host) =>
+                    suitable(host) &&
                     host.environmentId === input.scope.environmentId &&
                     supportsOperation(host, input.operation),
                 )
@@ -635,6 +644,13 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       return { ...next, pending };
     });
     const awaitResponse = Effect.fn("PreviewAutomationBroker.awaitResponse")(function* () {
+      const operationInput = protectedRole
+        ? Option.isSome(evidence)
+          ? yield* evidence.value
+              .inputFor(requestContext, input.operation, input.input)
+              .pipe(Effect.mapError(evidenceUnavailable))
+          : yield* evidenceUnavailable()
+        : input.input;
       const offered = yield* SynchronizedRef.modifyEffect(state, (current) => {
         // Serialize generation checks and offers with queue closure; routes can outlive eviction.
         if (
@@ -653,7 +669,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
             tabIdExplicit: input.tabId !== undefined,
             agentSessionId: hostAssignmentKey(input.scope),
             operation: input.operation,
-            input: input.input,
+            input: operationInput,
             timeoutMs,
           },
         }).pipe(Effect.map((offered) => [offered, current] as const));
@@ -707,6 +723,14 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         });
         return { ...current, assignments };
       });
+    const evidenceUnavailable = () =>
+      new PreviewAutomationExecutionError({
+        ...requestContext,
+        remoteTag: "CodeAgentEvidenceError",
+        remoteMessageLength: 0,
+        cause: "Evidence verification failed",
+        reason: "Could not verify the assigned browser target or evidence.",
+      });
     const result = yield* awaitResponse().pipe(
       Effect.ensuring(removePending),
       Effect.catchTags({
@@ -726,6 +750,16 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         },
       }),
     );
+    if (protectedRole && ["open", "click", "snapshot"].includes(input.operation)) {
+      if (Option.isNone(evidence)) return yield* evidenceUnavailable();
+      yield* evidence.value
+        .capture(
+          { ...requestContext, tabId: readResultTabId(result) ?? requestContext.tabId },
+          input.operation,
+          result,
+        )
+        .pipe(Effect.mapError(evidenceUnavailable));
+    }
     if (input.updateCurrentTab === false) return result;
     if (input.operation === "close") {
       // A closed tab never becomes current; closing the current one leaves none.

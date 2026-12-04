@@ -1875,6 +1875,20 @@ function OpenCommandPaletteDialog(props: {
     },
   });
 
+  actionItems.push({
+    kind: "action",
+    value: "action:codeagent",
+    title: gt`Open codeAgent workbench`,
+    searchTerms: ["codeAgent", "workbench", "工作台"],
+    icon: <MonitorIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await navigate({
+        to: "/codeagent",
+        search: { env: currentProjectEnvironmentId ?? undefined },
+      });
+    },
+  });
+
   if (workflowsReachable) {
     actionItems.push({
       kind: "action",

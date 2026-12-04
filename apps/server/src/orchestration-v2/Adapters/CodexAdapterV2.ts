@@ -1,4 +1,12 @@
 import { pipe } from "effect/Function";
+import {
+  authorWorktreePermissions,
+  DEVELOPMENT_AUTHOR_PREFIX,
+  DEVELOPMENT_THREAD_PREFIX,
+  ROLE_THREAD_PREFIX,
+  REVIEW_BROWSER_TOOLS,
+} from "../../codeagent/roleIsolation.ts";
+import { DevelopmentAccess } from "../../codeagent/DevelopmentAccess.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
 import {
@@ -947,6 +955,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
   function* (input: {
     readonly nativeThreadId: string;
     readonly codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>;
+    readonly useRolePermissions?: boolean;
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
     readonly modelSelection: ModelSelection;
     readonly models?: ReadonlyArray<ServerProviderModel>;
@@ -1040,9 +1049,13 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
       // so pass theirs through or `auto`: some providers (Amazon Bedrock) reject `detailed`.
       summary: input.configuredReasoningSummary ?? "auto",
       // Omitting the reviewer on resume preserves the previous Auto reviewer.
-      approvalsReviewer: runtimeModeDefaults.approvalsReviewer,
-      ...(approvalPolicy === undefined ? {} : { approvalPolicy }),
-      ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
+      ...(input.useRolePermissions
+        ? { approvalPolicy: "never" }
+        : {
+            approvalsReviewer: runtimeModeDefaults.approvalsReviewer,
+            ...(approvalPolicy === undefined ? {} : { approvalPolicy }),
+            ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
+          }),
       ...(effort === undefined ? {} : { effort }),
       ...(serviceTier === undefined ? {} : { serviceTier }),
       // Codex keeps no per-thread choice for this, so every turn must carry it.
@@ -1759,6 +1772,7 @@ function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly stdioMcpServers?: ReadonlyArray<string>;
+  readonly roleToolOverrides?: Record<string, Schema.Json> | undefined;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly reasoningEffort?: string | undefined;
@@ -1777,6 +1791,37 @@ function codexThreadRuntimeParams(input: {
           http_headers: { Authorization: mcpSession.authorizationHeader },
         };
   const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  if (input.threadId?.startsWith(ROLE_THREAD_PREFIX)) {
+    if (input.roleToolOverrides === undefined) throw new Error("Missing role tool policy.");
+    const roleTools = input.threadId.startsWith(DEVELOPMENT_THREAD_PREFIX)
+      ? ["t3_submit_output"]
+      : ["t3_submit_output", ...REVIEW_BROWSER_TOOLS];
+    return {
+      ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
+      ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
+      config: {
+        ...CODEX_THREAD_CONFIG,
+        ...input.roleToolOverrides,
+        ...(input.reasoningEffort === undefined
+          ? {}
+          : { model_reasoning_effort: input.reasoningEffort }),
+        ...(t3Server === undefined
+          ? { [`mcp_servers.${CODEX_T3_MCP_SERVER}.enabled`]: false }
+          : {
+              [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
+                ...t3Server,
+                enabled: true,
+                enabled_tools: roleTools,
+                // The host checks the active assignment, exact URL and click on every call.
+                tools: Object.fromEntries(
+                  roleTools.map((name) => [name, { approval_mode: "approve" }]),
+                ),
+                omit_tools_from: ["code_mode", "deferred"],
+              },
+            }),
+      },
+    };
+  }
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
@@ -2177,6 +2222,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const portDiscovery = yield* PortScanner.PortDiscovery;
   const serverConfig = yield* ServerConfig;
+  const developmentAccess = yield* Effect.serviceOption(DevelopmentAccess);
   const homeLayout = yield* resolveCodexHomeLayout(config);
 
   yield* materializeCodexShadowHome(homeLayout).pipe(
@@ -2208,6 +2254,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
     fileSystem,
     idAllocator,
     serverConfig,
+    ...(Option.isSome(developmentAccess) ? { developmentAccess: developmentAccess.value } : {}),
     continuationRequests,
     watchCommandStops: portDiscovery.watchAgentCommandStops,
     ...hooks,
@@ -2230,6 +2277,7 @@ export interface CodexAdapterV2Options {
   readonly fileSystem: FileSystem.FileSystem;
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
   readonly serverConfig: ServerConfig["Service"];
+  readonly developmentAccess?: DevelopmentAccess["Service"];
   /** Omitting this leaves late completions projection-only. */
   readonly continuationRequests?: {
     readonly offer: (
@@ -2456,6 +2504,60 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ),
             withAppServerDeadline("config/read"),
           );
+        // Opted-in role threads can share the host's model login, but never its other MCP
+        // servers or plugins. Read the effective configuration, including project layers.
+        const assignedWorkspace = (threadId: ThreadId, cwd?: string | null) =>
+          adapterOptions.developmentAccess === undefined
+            ? Effect.fail(
+                toProtocolError("This provider does not have the development workspace policy."),
+              )
+            : adapterOptions.developmentAccess
+                .authorWorkspace(threadId, adapterOptions.instanceId, cwd)
+                .pipe(
+                  Effect.mapError(() =>
+                    toProtocolError("This thread cannot use the requested author workspace."),
+                  ),
+                );
+        const readRoleToolOverrides = (threadId: ThreadId | null, cwd?: string | null) =>
+          !threadId?.startsWith(ROLE_THREAD_PREFIX)
+            ? Effect.undefined
+            : ensureInitialized.pipe(
+                Effect.andThen(
+                  client.request("config/read", {
+                    ...(cwd == null ? {} : { cwd }),
+                    includeLayers: false,
+                  }),
+                ),
+                Effect.flatMap(
+                  Effect.fnUntraced(function* ({ config }) {
+                    const overrides: Record<string, Schema.Json> = {};
+                    for (const group of ["mcp_servers", "plugins"] as const) {
+                      const entries = config[group];
+                      if (entries == null) continue;
+                      for (const name of Object.keys(entries)) {
+                        if (name.includes("."))
+                          return yield* toProtocolError(
+                            "A role tool name cannot be scoped by this version of Codex.",
+                          );
+                        if (group === "mcp_servers" && name === CODEX_T3_MCP_SERVER) continue;
+                        overrides[`${group}.${name}.enabled`] = false;
+                      }
+                    }
+                    if (threadId.startsWith(DEVELOPMENT_AUTHOR_PREFIX)) {
+                      const { workspace, repository } = yield* assignedWorkspace(threadId, cwd);
+                      overrides.default_permissions = "codeagent-candidate";
+                      overrides["permissions.codeagent-candidate.filesystem"] =
+                        authorWorktreePermissions(workspace, repository);
+                      overrides["permissions.codeagent-candidate.network.enabled"] = false;
+                      overrides["features.shell_tool"] = true;
+                      overrides["shell_environment_policy.set.PATH"] = "/usr/bin:/bin";
+                      overrides.allow_login_shell = false;
+                    }
+                    return overrides;
+                  }),
+                ),
+                withAppServerDeadline("config/read"),
+              );
         const now = yield* DateTime.now;
         const session = providerSession({
           providerSessionId: input.providerSessionId,
@@ -8405,12 +8507,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ...codexThreadRuntimeParams({
                   threadId: turnInput.threadId,
                   mcpSession,
+                  roleToolOverrides: yield* readRoleToolOverrides(
+                    turnInput.threadId,
+                    turnInput.runtimePolicy.cwd,
+                  ),
                   stdioMcpServers,
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
             }
+            if (turnInput.threadId.startsWith(DEVELOPMENT_AUTHOR_PREFIX))
+              yield* assignedWorkspace(turnInput.threadId, turnInput.runtimePolicy.cwd);
             const turnStartParams = yield* buildCodexTurnStartParams({
+              useRolePermissions: turnInput.threadId.startsWith(ROLE_THREAD_PREFIX),
               cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
               models,
               nativeThreadId: threadId,
@@ -8661,13 +8770,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               Effect.all([
                 readMcpSession(providerThread.appThreadId),
                 readStdioMcpServers(undefined),
+                readRoleToolOverrides(providerThread.appThreadId),
               ]).pipe(
-                Effect.flatMap(([mcpSession, stdioMcpServers]) =>
+                Effect.flatMap(([mcpSession, stdioMcpServers, roleToolOverrides]) =>
                   resumeNativeThread(threadId, stdioMcpServers, {
                     excludeTurns: true,
                     ...codexThreadRuntimeParams({
                       threadId: providerThread.appThreadId,
                       mcpSession,
+                      roleToolOverrides,
                       stdioMcpServers,
                     }),
                   }),
@@ -8843,14 +8954,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   mcpSessions.read(threadInput.threadId),
                   readStdioMcpServers(threadInput.runtimePolicy.cwd),
                   adapterOptions.models ?? Effect.succeed([]),
+                  readRoleToolOverrides(threadInput.threadId, threadInput.runtimePolicy.cwd),
                 ]),
               ),
-              Effect.flatMap(([mcpSession, stdioMcpServers, models]) =>
+              Effect.flatMap(([mcpSession, stdioMcpServers, models, roleToolOverrides]) =>
                 client
                   .request("thread/start", {
                     ...codexThreadRuntimeParams({
                       threadId: threadInput.threadId,
                       mcpSession,
+                      roleToolOverrides,
                       stdioMcpServers,
                       modelSelection: threadInput.modelSelection,
                       runtimePolicy: threadInput.runtimePolicy,
@@ -8902,6 +9015,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ...codexThreadRuntimeParams({
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
+                  roleToolOverrides: yield* readRoleToolOverrides(
+                    appThreadId,
+                    threadInput.runtimePolicy?.cwd,
+                  ),
                   stdioMcpServers,
                   ...(threadInput.modelSelection === undefined
                     ? {}
@@ -10046,6 +10163,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ...codexThreadRuntimeParams({
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
+                    roleToolOverrides: yield* readRoleToolOverrides(
+                      threadInput.providerThread.appThreadId,
+                    ),
                     stdioMcpServers,
                   }),
                 });
@@ -10099,6 +10219,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ...codexThreadRuntimeParams({
                   threadId: threadInput.targetThreadId,
                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
+                  roleToolOverrides: yield* readRoleToolOverrides(
+                    threadInput.targetThreadId,
+                    threadInput.runtimePolicy?.cwd,
+                  ),
                   stdioMcpServers,
                   ...(threadInput.modelSelection === undefined
                     ? {}

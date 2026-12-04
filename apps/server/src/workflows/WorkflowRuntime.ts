@@ -1,3 +1,8 @@
+import * as StageAccess from "../codeagent/StageAccess.ts";
+import { Development } from "../codeagent/Development.ts";
+import { developmentWorkflow } from "../codeagent/developmentWorkflow.ts";
+import * as StageDispatch from "../codeagent/StageDispatch.ts";
+import { stageWorkflow } from "../codeagent/stageWorkflow.ts";
 // Workflows in the running server: every file in one folder defines some, and the folder can
 // change while the server runs. A file that loads replaces what it defined before; one that does
 // not keeps its last good version running. With no definitions there is no engine, unless runs
@@ -325,6 +330,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   >,
   where: string,
   kept: Effect.Effect<boolean>,
+  builtIns: ReadonlyArray<WorkflowDefinition> = [],
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -471,10 +477,12 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
       : ({ definitions: definitions.success, helpers } as const);
   });
   /** What would run with these files, in the folder's order. */
-  const gathered = (files: ReadonlyMap<string, ReadonlyArray<WorkflowDefinition>>) =>
-    [...files]
+  const gathered = (files: ReadonlyMap<string, ReadonlyArray<WorkflowDefinition>>) => [
+    ...(builtIns.length ? [{ name: "<codeAgent>", definitions: builtIns }] : []),
+    ...[...files]
       .toSorted(([left], [right]) => left.localeCompare(right))
-      .map(([name, definitions]) => ({ name, definitions }));
+      .map(([name, definitions]) => ({ name, definitions })),
+  ];
 
   // Set once `reload` exists, which it schedules again; the indirection keeps its type inferred.
   let retryLater: Effect.Effect<void> = Effect.void;
@@ -608,7 +616,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
 
   yield* lock.withPermits(1)(reload());
   // No file defines anything yet, though runs kept from before may still be read.
-  if (!(yield* Deferred.isDone(ready))) yield* boot([]);
+  if (!(yield* Deferred.isDone(ready))) yield* boot(builtIns);
 
   // The folder, not a file: an editor that saves by renaming replaces the file it was watching.
   // Its subfolders too, where shared helpers live, so a helper edit alone reaches the rescan.
@@ -1032,6 +1040,9 @@ export const layer = Layer.effectContext(
     const sql = yield* SqlClient.SqlClient;
     const settings = yield* ServerSettings.ServerSettingsService;
     const where = Option.getOrElse(override, () => config.workflowsDir);
+    const stageAccess = yield* StageAccess.StageAccess;
+    const stages = yield* StageDispatch.StageDispatch;
+    const development = yield* Development;
     const changes = yield* settings.subscribeChanges;
     const gated = yield* gate(
       make(
@@ -1040,13 +1051,25 @@ export const layer = Layer.effectContext(
           (engine) => (definitions) =>
             engine
               .layer(definitions)
-              .pipe(Layer.provide(WorkflowAgentThreads.layer), Layer.provide(forge)),
+              .pipe(
+                Layer.provide(
+                  WorkflowAgentThreads.layer.pipe(
+                    Layer.provide(Layer.succeed(StageAccess.StageAccess, stageAccess)),
+                    Layer.provide(Layer.succeed(Development, development)),
+                  ),
+                ),
+                Layer.provide(forge),
+              ),
         ),
         where,
         sql`SELECT 1 FROM workflow_runs LIMIT 1`.pipe(
           Effect.map((rows) => rows.length > 0),
           Effect.orElseSucceed(() => true),
         ),
+        [
+          stageWorkflow(stageAccess.assignment, stageAccess.finish),
+          developmentWorkflow(development),
+        ],
       ),
       where,
     );
@@ -1054,10 +1077,19 @@ export const layer = Layer.effectContext(
       Effect.map((current) => current.workflowsEnabled),
       Effect.orElseSucceed(() => false),
     );
-    yield* gated.turn(enabled);
+    const workflowService = Context.get(gated.context, Workflows.Workflows);
+    const recover = stages.recover().pipe(
+      Effect.provideService(Workflows.Workflows, workflowService),
+      Effect.andThen(development.recover(workflowService)),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not recover codeAgent stage receipts", Cause.pretty(cause)),
+      ),
+    );
+    const turn = (on: boolean) => gated.turn(on).pipe(Effect.andThen(on ? recover : Effect.void));
+    yield* turn(enabled);
     yield* changes.pipe(
       Stream.map((current) => current.workflowsEnabled),
-      Stream.runForEach(gated.turn),
+      Stream.runForEach(turn),
       Effect.forkScoped,
     );
     return gated.context;

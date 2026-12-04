@@ -145,6 +145,8 @@ import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import * as CodeAgentReview from "./codeagent/Review.ts";
+import { StageWorkbench } from "./codeagent/StageWorkbench.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
@@ -977,6 +979,8 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
 
 // Build the production RPC layer; unrelated capabilities fail if this test calls them.
 const layerUnusedConfigRpcServices = Layer.mergeAll(
+  Layer.mock(CodeAgentReview.Review)({}),
+  Layer.mock(StageWorkbench)({}),
   Layer.succeed(BuiltInDrivers.SourceControlDrivers, []),
   Layer.mock(DocumentText.DocumentText)({}),
   Layer.mock(ServerSecretStore.ServerSecretStore)({}),
@@ -3127,20 +3131,21 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
   ),
 );
 
-const workflowTags = [
+const workbenchTags = [
+  WS_METHODS.codeAgentStatus,
   WS_METHODS.workflowsGet,
   WS_METHODS.workflowsAnswer,
   WS_METHODS.workflowsResume,
   WS_METHODS.workflowsCancel,
 ] as const;
-const workflowRpcs = WsRpcGroup.omit(
+const workbenchRpcs = WsRpcGroup.omit(
   ...[...WsRpcGroup.requests.keys()].filter(
     (
       tag,
     ): tag is Exclude<
       keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
-      (typeof workflowTags)[number]
-    > => !(workflowTags as ReadonlyArray<string>).includes(tag),
+      (typeof workbenchTags)[number]
+    > => !(workbenchTags as ReadonlyArray<string>).includes(tag),
   ),
 );
 const workflowRun: WorkflowRun = {
@@ -3174,8 +3179,7 @@ const workflowStep: WorkflowStep = {
   endedAt: "2026-11-01T00:01:00.000Z",
 };
 
-/** A client for the workflow RPCs whose session holds `scopes`; `calls` records what reached the service. */
-const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
+const makeWorkbenchClient = Effect.fn("test.makeWorkbenchClient")(function* (
   scopes: ReadonlyArray<AuthEnvironmentScope>,
   calls: Array<unknown>,
 ) {
@@ -3188,7 +3192,9 @@ const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
     Layer.mock(DirectEndpoints.DirectEndpoints)({}),
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
     Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
-    Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+    Layer.mock(ServerEnvironment.ServerEnvironment)({
+      getEnvironmentId: Effect.succeed(EnvironmentId.make("workbench-test-host")),
+    }),
     Layer.mock(EnvironmentAuth.EnvironmentAuth)({
       // Another client's session beside this one: the answer names only the one that sent it.
       listClientSessions: () =>
@@ -3208,7 +3214,7 @@ const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
       cancel: (runId, reason) => Effect.sync(() => calls.push({ cancel: runId, reason })),
     }),
   );
-  return yield* RpcTest.makeClient(workflowRpcs).pipe(
+  return yield* RpcTest.makeClient(workbenchRpcs).pipe(
     Effect.provide(
       layerWsRpc(
         {
@@ -3352,10 +3358,23 @@ it.effect("preparing an ACP Registry agent follows the policy's allowed provider
   }).pipe(Effect.provide(layerWorkflowRpcTest)),
 );
 
+it.effect("codeAgent.status returns the serving environment and protocol only to readers", () =>
+  Effect.gen(function* () {
+    const reader = yield* makeWorkbenchClient([AuthOrchestrationReadScope], []);
+    assert.deepEqual(yield* reader[WS_METHODS.codeAgentStatus]({}), {
+      environmentId: "workbench-test-host",
+      protocolVersion: 1,
+    });
+    const unprivileged = yield* makeWorkbenchClient([], []);
+    const error = yield* unprivileged[WS_METHODS.codeAgentStatus]({}).pipe(Effect.flip);
+    assert.equal(error.requiredPermission, AuthOrchestrationReadScope);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
 it.effect("workflow RPCs read a run and pass an answer, a resume and a cancel to the service", () =>
   Effect.gen(function* () {
     const calls: Array<unknown> = [];
-    const client = yield* makeWorkflowClient(
+    const client = yield* makeWorkbenchClient(
       [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
       calls,
     );
@@ -3403,7 +3422,7 @@ it.effect("workflow RPCs read a run and pass an answer, a resume and a cancel to
 it.effect("a session that can only read sees a workflow run but cannot steer it", () =>
   Effect.gen(function* () {
     const calls: Array<unknown> = [];
-    const client = yield* makeWorkflowClient([AuthOrchestrationReadScope], calls);
+    const client = yield* makeWorkbenchClient([AuthOrchestrationReadScope], calls);
 
     assert.equal((yield* client[WS_METHODS.workflowsGet]({ runId: "run-1" })).run.runId, "run-1");
     const refused = yield* Effect.all([

@@ -1,0 +1,21 @@
+export const fixtureBuild = `import { readFileSync } from 'node:fs';
+process.stdout.write(readFileSync('app.mjs'));`;
+export const fixtureApplication = `import http from 'node:http';
+const { CODEAGENT_COMMIT: sha, CODEAGENT_TREE: tree, CODEAGENT_ARTIFACT: artifact, CODEAGENT_INSTANCE: instance } = process.env;
+let count = 0;
+let drift = false;
+http.createServer((req,res) => {
+  if (req.url === '/.well-known/codeagent-build') return res.end(JSON.stringify({sha:drift ? '0'.repeat(40) : sha, tree, artifact, instance}));
+  res.setHeader('x-codeagent-commit',sha);
+  res.setHeader('x-codeagent-tree',tree);
+  res.setHeader('x-codeagent-instance',instance);
+  if (req.url === '/counter' && req.method === 'POST') count++;
+  if (req.url === '/deploy' && req.method === 'POST') drift = true;
+  res.end(String(count));
+}).listen(Number(process.env.PORT),process.env.HOST);`;
+export const fixtureTest = `import assert from 'node:assert/strict';
+const url = process.env.CODEAGENT_URL + '/counter';
+assert.equal(await (await fetch(url)).text(), '0');
+await fetch(url, {method:'POST'});
+assert.equal(await (await fetch(url)).text(), '1');
+console.log('counter advanced to 1');`;
