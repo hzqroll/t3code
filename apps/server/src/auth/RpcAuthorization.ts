@@ -76,6 +76,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.codeAgentDependencyPreview]: AuthOrchestrationReadScope,
   [WS_METHODS.codeAgentAcceptanceRead]: AuthOrchestrationReadScope,
   [WS_METHODS.codeAgentGovernanceRead]: AuthOrchestrationReadScope,
+  [WS_METHODS.codeAgentKnowledgeRead]: AuthOrchestrationReadScope,
   [WS_METHODS.codeAgentDeploymentRead]: AuthOrchestrationReadScope,
   [WS_METHODS.codeAgentDeliveryRead]: AuthOrchestrationReadScope,
   [WS_METHODS.codeAgentValidationList]: AuthOrchestrationReadScope,

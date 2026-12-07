@@ -20,8 +20,42 @@ export const CodeAgentGovernanceQuery = Schema.Struct({
 });
 export type CodeAgentGovernanceQuery = typeof CodeAgentGovernanceQuery.Type;
 
+export const CodeAgentKnowledgeCategoriesByScope = {
+  global: ["troubleshooting-sop", "verification-recovery"],
+  project: [
+    "domain-model",
+    "data-model",
+    "business-rule",
+    "system-boundary",
+    "integration-contract",
+    "acceptance-rule",
+    "design-decision",
+    "operations",
+  ],
+} as const;
+export const CodeAgentKnowledgeCategory = Schema.Literals([
+  ...CodeAgentKnowledgeCategoriesByScope.global,
+  ...CodeAgentKnowledgeCategoriesByScope.project,
+]);
+export type CodeAgentKnowledgeCategory = typeof CodeAgentKnowledgeCategory.Type;
+const captureText = TrimmedNonEmptyString.check(Schema.isMaxLength(2000));
+export const CodeAgentKnowledgeCapture = Schema.Struct({
+  category: CodeAgentKnowledgeCategory,
+  decisionUse: captureText,
+  applicability: captureText,
+  reviewWhen: Schema.optionalKey(captureText),
+});
+export type CodeAgentKnowledgeCapture = typeof CodeAgentKnowledgeCapture.Type;
+
+export const CodeAgentKnowledgeContent = Schema.Struct({
+  kind: Schema.Literal("knowledge"),
+  body: text,
+  source: text,
+  capture: Schema.optionalKey(CodeAgentKnowledgeCapture),
+});
+export type CodeAgentKnowledgeContent = typeof CodeAgentKnowledgeContent.Type;
 export const GovernanceAssetContent = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("knowledge"), body: text, source: text }),
+  CodeAgentKnowledgeContent,
   Schema.Struct({
     kind: Schema.Literal("case"),
     body: text,
@@ -65,6 +99,17 @@ export const CodeAgentGovernanceCommand = Schema.Union([
   }),
   Schema.Struct({
     ...command,
+    action: Schema.Literal("propose-knowledge"),
+    ...assetKey,
+    baseVersion: nonNegative,
+    content: Schema.Struct({
+      ...CodeAgentKnowledgeContent.fields,
+      capture: CodeAgentKnowledgeCapture,
+    }),
+    requiredCommit: Schema.NullOr(sha),
+  }),
+  Schema.Struct({
+    ...command,
     action: Schema.Literal("decide-asset"),
     proposalId: id,
     contentHash: hash,
@@ -75,6 +120,7 @@ export const CodeAgentGovernanceCommand = Schema.Union([
     ...command,
     action: Schema.Literal("restore-asset"),
     ...assetKey,
+    proposalId: Schema.optionalKey(id),
     version: PositiveInt,
     expectedVersion: PositiveInt,
     note: text,
@@ -138,6 +184,7 @@ const proposal = Schema.Struct({
   decision: Schema.NullOr(decision),
   note: Schema.NullOr(note),
   version: Schema.NullOr(PositiveInt),
+  historicalScope: Schema.optionalKey(Schema.Literal(true)),
   status: Schema.Literals(["active", "quarantined"]),
 });
 const pinned = Schema.Struct({

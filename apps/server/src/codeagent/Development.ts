@@ -5,6 +5,9 @@ import {
   CodeAgentAuthorResult,
   CodeAgentCandidate,
   CodeAgentRecommendation,
+  CodeAgentRouteReviewResult,
+  CodeAgentKnowledgeCitation,
+  type CodeAgentKnowledgeCommand,
   type CodeAgentDependencyPreviewInput,
   CodeAgentRequestError,
   CommandId,
@@ -14,10 +17,12 @@ import {
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -28,11 +33,19 @@ import { Database } from "./Database.ts";
 import { DevelopmentGit, DevelopmentRepositorySnapshot } from "./DevelopmentGit.ts";
 import { Review } from "./Review.ts";
 import { RoleProfiles } from "./RoleProfiles.ts";
-import { StageError } from "./StageDispatch.ts";
+import { StageDispatch, StageError } from "./StageDispatch.ts";
+import {
+  captureKnowledgeContext,
+  knowledgeBrief,
+  readKnowledgeContext,
+  recordKnowledgeCitations,
+} from "./KnowledgeContext.ts";
+import * as Vault from "./KnowledgeVault.ts";
 import { DEVELOPMENT_AUTHOR_PREFIX, DEVELOPMENT_THREAD_PREFIX } from "./roleIsolation.ts";
 
 export const DEVELOPMENT_WORKFLOW = "codeagent-development";
 export const DEVELOPMENT_VERSION = 1;
+export const KNOWLEDGE_VAULT_SYNC_INTERVAL = Duration.seconds(30);
 export const DevelopmentKind = Schema.Literals(["plan", "author"]);
 type Kind = typeof DevelopmentKind.Type;
 type Project = { id: string; name: string };
@@ -77,6 +90,9 @@ const make = Effect.gen(function* () {
   const host = yield* SqlClient.SqlClient;
   const roles = yield* RoleProfiles;
   const review = yield* Review;
+  const stages = yield* StageDispatch;
+  const knowledgeAccess = yield* Semaphore.make(1);
+  const lastReadSync = new Map<string, number>();
   const git = yield* DevelopmentGit;
   const dependencyScope = yield* DependencyScope.make(db, yield* VcsProcess, git);
   const projects = yield* ProjectService;
@@ -136,9 +152,82 @@ const make = Effect.gen(function* () {
     yield* review.authorize(session);
     return (yield* dependencyScope(input, input.expectedVersion)).preview;
   }, guard);
+  const readKnowledge = Effect.fn("CodeAgentDevelopment.readKnowledge")(
+    function* (session: AuthenticatedSession, projectId: string) {
+      yield* review.authorize(session);
+      yield* requireProject(projectId);
+      const now = yield* Clock.currentTimeMillis;
+      const lastRead = lastReadSync.get(projectId);
+      if (lastRead !== undefined) {
+        const cached = yield* Vault.getKnowledgeVault(db, projectId);
+        const lastSync = Math.max(lastRead, cached.lastSyncedAt ?? 0);
+        if (now - lastSync < Duration.toMillis(KNOWLEDGE_VAULT_SYNC_INTERVAL)) return cached;
+      }
+      const state = yield* Vault.syncKnowledgeVault(db, projectId);
+      lastReadSync.set(projectId, now);
+      return state;
+    },
+    knowledgeAccess.withPermit,
+    guard,
+  );
+  const writeKnowledge = Effect.fn("CodeAgentDevelopment.writeKnowledge")(
+    function* (session: AuthenticatedSession, input: CodeAgentKnowledgeCommand) {
+      yield* review.authorize(session);
+      yield* requireProject(input.projectId);
+      const payload = yield* toJson([session.subject, session.sessionId, input]);
+      const [previous] = yield* db<{
+        payload: string;
+      }>`SELECT payload FROM knowledge_command WHERE id=${input.commandId}`;
+      if (previous) {
+        if (previous.payload !== payload)
+          return yield* failed("This command was already used with different input.");
+        return yield* Vault.getKnowledgeVault(db, input.projectId);
+      }
+      const record = db`INSERT INTO knowledge_command VALUES(${input.commandId},${payload})`;
+      if (input.action === "configure") {
+        yield* db.withTransaction(
+          Vault.setKnowledgeVaultPath(db, input, session.sessionId).pipe(Effect.andThen(record)),
+        );
+        return yield* Vault.syncKnowledgeVault(db, input.projectId);
+      }
+      const state = yield* input.action === "decide-revision"
+        ? Vault.decideKnowledgeRevision(db, input, session.sessionId)
+        : input.action === "bind-project"
+          ? Vault.bindKnowledgeProject(db, input, session.sessionId)
+          : Vault.syncKnowledgeVault(db, input.projectId);
+      yield* record;
+      return state;
+    },
+    knowledgeAccess.withPermit,
+    guard,
+  );
+
+  const knowledgeReceipt = Effect.fn("Development.knowledgeReceipt")(function* (
+    id: string,
+    threadId: string | null,
+  ) {
+    if (threadId === null) return {};
+    const context = yield* readKnowledgeContext(db, id);
+    if (!context) return {};
+    const cited =
+      context.citations === null
+        ? []
+        : yield* fromJson(Schema.Array(CodeAgentKnowledgeCitation))(context.citations);
+    return {
+      knowledge: {
+        provided: context.entries.map(({ reference, contentHash, requiredCommit, verifiedIn }) => ({
+          reference,
+          contentHash,
+          requiredCommit,
+          verifiedIn,
+        })),
+        cited,
+      },
+    };
+  });
   const read = Effect.fn("CodeAgentDevelopment.read")(function* (session: AuthenticatedSession) {
     yield* review.authorize(session);
-    const [projectRows, repos, requests, routes, attempts, dependencyRows] =
+    const [projectRows, repos, requests, routes, attempts, reviews, dependencyRows] =
       yield* db.withTransaction(
         Effect.all([
           db<Project>`SELECT id,name FROM development_project ORDER BY rowid`,
@@ -146,6 +235,17 @@ const make = Effect.gen(function* () {
           allRequests,
           allRoutes,
           allAttempts,
+          db<{
+            id: string;
+            requestId: string;
+            routeVersion: number;
+            profileId: string;
+            model: string;
+            hostRunId: string | null;
+            threadId: string | null;
+            result: string | null;
+          }>`SELECT attempt_id AS id,request_id AS requestId,route_version AS routeVersion,
+            profile_id AS profileId,model,host_run_id AS hostRunId,thread_id AS threadId,result FROM route_review_attempt ORDER BY rowid DESC`,
           db<{
             requestId: string;
             version: number;
@@ -162,6 +262,20 @@ const make = Effect.gen(function* () {
     const statuses = yield* Effect.forEach(attempts, (a) =>
       hostStatus(a.hostRunId).pipe(Effect.map((status) => ({ ...a, ...status }))),
     );
+    const reviewerAttempts = yield* Effect.forEach(reviews, (row) =>
+      Effect.gen(function* () {
+        const state = yield* hostStatus(row.hostRunId);
+        return {
+          ...row,
+          kind: "reviewer" as const,
+          ...state,
+          ...(row.result === null
+            ? {}
+            : { review: yield* fromJson(CodeAgentRouteReviewResult)(row.result) }),
+          ...(yield* knowledgeReceipt(row.id, row.threadId)),
+        };
+      }),
+    );
     const checked = yield* Effect.forEach(
       repos,
       (repo) =>
@@ -175,6 +289,9 @@ const make = Effect.gen(function* () {
     );
     const result: CodeAgentDevelopmentState = {
       profiles: profiles.filter((p) => p.role === "author").map(({ id, model }) => ({ id, model })),
+      reviewerProfiles: profiles
+        .filter((p) => p.role === "reviewer")
+        .map(({ id, model }) => ({ id, model })),
       projects: yield* Effect.forEach(projectRows, (project) =>
         Effect.gen(function* () {
           return {
@@ -201,29 +318,37 @@ const make = Effect.gen(function* () {
                         );
                         return dep ? { ...route, dependency: dep.preview } : route;
                       }),
-                    attempts: tasks.map(
-                      ({
-                        id,
-                        kind,
-                        routeVersion,
-                        profileId,
-                        model,
-                        hostRunId,
-                        threadId,
-                        status,
-                        detail,
-                      }) => ({
-                        id,
-                        kind,
-                        routeVersion,
-                        profileId,
-                        model,
-                        hostRunId,
-                        threadId,
-                        status,
-                        detail,
-                      }),
-                    ),
+                    attempts: [
+                      ...(yield* Effect.forEach(
+                        tasks,
+                        ({
+                          id,
+                          kind,
+                          routeVersion,
+                          profileId,
+                          model,
+                          hostRunId,
+                          threadId,
+                          status,
+                          detail,
+                        }) =>
+                          Effect.gen(function* () {
+                            return {
+                              id,
+                              kind,
+                              routeVersion,
+                              profileId,
+                              model,
+                              hostRunId,
+                              threadId,
+                              status,
+                              detail,
+                              ...(yield* knowledgeReceipt(id, threadId)),
+                            };
+                          }),
+                      )),
+                      ...reviewerAttempts.filter((attempt) => attempt.requestId === r.id),
+                    ],
                     outcomes: yield* Effect.forEach(
                       tasks.filter((task) => task.kind === "author" && task.result !== null),
                       (task) =>
@@ -359,7 +484,10 @@ const make = Effect.gen(function* () {
   });
   const save = Effect.fn("Development.save")(function* (
     session: AuthenticatedSession,
-    input: Exclude<CodeAgentDevelopmentCommand, { action: "plan" | "start-author" }>,
+    input: Exclude<
+      CodeAgentDevelopmentCommand,
+      { action: "plan" | "start-author" | "start-reviewer" }
+    >,
   ) {
     yield* review.authorize(session);
     const payload = yield* toJson([session.subject, session.sessionId, input]);
@@ -377,6 +505,12 @@ const make = Effect.gen(function* () {
     switch (input.action) {
       case "create-project":
         yield* db`INSERT INTO development_project VALUES(${id},${input.name})`;
+        if (input.knowledgePath != null)
+          yield* Vault.setKnowledgeVaultPath(
+            db,
+            { projectId: id, path: input.knowledgePath },
+            session.sessionId,
+          );
         break;
       case "save-repository": {
         yield* requireProject(input.projectId);
@@ -472,8 +606,49 @@ const make = Effect.gen(function* () {
     input: CodeAgentDevelopmentCommand,
     hostWorkflows: Workflows["Service"],
   ) {
-    if (input.action !== "plan" && input.action !== "start-author")
-      return { id: yield* save(session, input) };
+    if (input.action === "start-reviewer") {
+      yield* review.authorize(session);
+      const profile = yield* roles.resolve(input.profileId, "reviewer");
+      const id = yield* db.withTransaction(
+        Effect.gen(function* () {
+          yield* review.authorize(session);
+          if (input.expectedAttemptId !== undefined) {
+            const [prior] = yield* db<{
+              hostRunId: string | null;
+            }>`SELECT host_run_id AS hostRunId FROM route_review_attempt
+              WHERE attempt_id=${input.expectedAttemptId} AND request_id=${input.requestId} AND route_version=${input.version}`;
+            if (
+              !prior ||
+              !["cancelled", "stopped", "skipped", "failed"].includes(
+                (yield* hostStatus(prior.hostRunId)).status,
+              )
+            )
+              return yield* failed(
+                "This reviewer attempt must end before assigning a replacement.",
+              );
+          }
+          return yield* stages.prepareRouteReview(
+            {
+              ...profile,
+              profileId: profile.id,
+              requestId: input.requestId,
+              routeVersion: input.version,
+            },
+            input.expectedAttemptId,
+          );
+        }),
+      );
+      yield* stages.deliver(id).pipe(Effect.provideService(Workflows, hostWorkflows));
+      return { id };
+    }
+    if (input.action !== "plan" && input.action !== "start-author") {
+      const id = yield* save(session, input);
+      if (input.action === "create-project" || input.action === "save-repository") {
+        const projectId = input.action === "create-project" ? id : input.projectId;
+        yield* Vault.syncKnowledgeVault(db, projectId).pipe(Effect.ignore);
+      }
+      return { id };
+    }
     const id = yield* reserve(session, input);
     yield* deliver(id, hostWorkflows);
     return { id };
@@ -492,19 +667,38 @@ const make = Effect.gen(function* () {
       return yield* failed("The assigned Codex profile changed after this task was saved.");
     if (a.kind === "plan") {
       const repos = yield* db<Repo>`${allRepos} WHERE project_id=${req.projectId}`;
-      const catalog = yield* Effect.forEach(repos, (r) =>
-        checkRepo(r).pipe(
-          Effect.match({
-            onSuccess: () => ({ id: r.id, name: r.name, ready: true }),
-            onFailure: (error) => ({
-              id: r.id,
-              name: r.name,
-              ready: false,
-              blocker: error.message,
-            }),
-          }),
-        ),
+      const inspected = yield* Effect.forEach(
+        repos,
+        (repo) =>
+          checkRepo(repo).pipe(
+            Effect.result,
+            Effect.map((result) => ({ repo, result })),
+          ),
+        { concurrency: 4 },
       );
+      const catalog = inspected.map(({ repo: { id, name }, result }) =>
+        result._tag === "Success"
+          ? { id, name, ready: true }
+          : { id, name, ready: false, blocker: result.failure.message },
+      );
+      const entries = yield* captureKnowledgeContext(db, {
+        attemptId: a.id,
+        projectId: req.projectId,
+        requestId: req.id,
+        routeVersion: 0,
+        query: [req.requirement, ...repos.map((repo) => repo.name)].join("\n"),
+        verifyCommit: (sha) =>
+          Effect.forEach(
+            inspected,
+            ({ repo, result }) =>
+              result._tag === "Failure"
+                ? Effect.succeed(null)
+                : git
+                    .contains(result.success.folder, sha, result.success.baseSha)
+                    .pipe(Effect.map((verified) => (verified ? repo.id : null))),
+            { concurrency: 4 },
+          ).pipe(Effect.map((matches) => matches.filter((value) => value !== null))),
+      });
       return {
         a,
         cwd: role.project,
@@ -515,6 +709,7 @@ const make = Effect.gen(function* () {
           "Report your recommendation with t3_submit_output. Do not modify files.",
           "Repository catalog: " + (yield* toJson(catalog)),
           "Owner requirement: " + req.requirement,
+          ...knowledgeBrief(entries),
         ].join("\n\n"),
       };
     }
@@ -524,18 +719,36 @@ const make = Effect.gen(function* () {
     const snapshot = yield* fromJson(DevelopmentRepositorySnapshot)(a.repositorySnapshot);
     const [plan] = yield* db<Attempt>`${allAttempts} WHERE request_id=${req.id} AND kind='plan'`;
     const suggested = yield* fromJson(CodeAgentRecommendation)(plan?.result);
+    const cwd = yield* git.prepare(a.id, snapshot);
+    const documents =
+      choice.route === "full" ? yield* approvedFullBrief(db, req.id, a.routeVersion) : "";
+    const entries = yield* captureKnowledgeContext(db, {
+      attemptId: a.id,
+      projectId: req.projectId,
+      requestId: req.id,
+      routeVersion: a.routeVersion,
+      query: [req.requirement, choice.note, ...suggested.acceptance, documents].join("\n"),
+      verifyCommit: (sha) =>
+        git
+          .contains(cwd, sha, snapshot.baseSha)
+          .pipe(Effect.map((verified) => (verified ? [snapshot.id] : []))),
+    });
     return {
       a,
-      cwd: yield* git.prepare(a.id, snapshot),
+      cwd,
       brief: [
-        "Implement the approved requirement in this assigned worktree.",
+        "Implement the approved requirement in this assigned worktree for repository " +
+          snapshot.id +
+          ".",
         "Use the project test commands that can run locally. Preserve the staged baseline. The host will record a Git commit from your changes.",
         "If a new repository dependency or public contract change is necessary, leave the baseline intact and report outcome upgrade with the reason.",
         "Report the result with t3_submit_output. For a candidate, include a short summary and the checks you ran with their results.",
+        "If this work uncovered a reusable fact or rule about the project that could change a future decision, add it to the candidate's optional knowledgeSuggestions (up to three). For each, write the finding, choose a project category, and describe the decision it supports, when it applies, and what would prompt a review if known. Omit this field when there is no reusable finding.",
         "Owner requirement: " + req.requirement,
         "Owner clarification: " + choice.note,
-        ...(choice.route === "full" ? [yield* approvedFullBrief(db, req.id, a.routeVersion)] : []),
+        ...(documents ? [documents] : []),
         "Acceptance: " + suggested.acceptance.join("\n"),
+        ...knowledgeBrief(entries),
       ].join("\n\n"),
     };
   });
@@ -596,14 +809,19 @@ const make = Effect.gen(function* () {
           .length
       )
         return yield* failed("The recommendation refers to an unknown repository.");
-      yield* db`UPDATE development_attempt SET result=${yield* toJson(value)} WHERE id=${id} AND result IS NULL`;
+      yield* db.withTransaction(
+        Effect.gen(function* () {
+          yield* recordKnowledgeCitations(db, id, value.knowledgeCitations);
+          yield* db`UPDATE development_attempt SET result=${yield* toJson(value)} WHERE id=${id} AND result IS NULL`;
+        }),
+      );
       return;
     }
     if (a.kind !== "author") return yield* failed("The route recommendation is missing.");
     yield* assignment(id, runId);
     const result: typeof AuthorOutcome.Type =
       value.outcome === "upgrade"
-        ? value
+        ? { outcome: "upgrade", reason: value.reason }
         : yield* Effect.gen(function* () {
             const snapshot = yield* fromJson(DevelopmentRepositorySnapshot)(a.repositorySnapshot);
             const receipt = yield* git.commit(id, snapshot);
@@ -618,12 +836,31 @@ const make = Effect.gen(function* () {
                 ...(snapshot.dependency ? { dependency: snapshot.dependency } : {}),
                 summary: value.summary,
                 checks: value.checks,
+                ...(value.knowledgeSuggestions === undefined
+                  ? {}
+                  : { knowledgeSuggestions: value.knowledgeSuggestions }),
               },
             };
           });
-    yield* db`UPDATE development_attempt SET result=${yield* toJson(result)} WHERE id=${id} AND result IS NULL`;
+    yield* db.withTransaction(
+      Effect.gen(function* () {
+        if (value.outcome === "candidate")
+          yield* recordKnowledgeCitations(db, id, value.knowledgeCitations);
+        yield* db`UPDATE development_attempt SET result=${yield* toJson(result)} WHERE id=${id} AND result IS NULL`;
+      }),
+    );
   });
-  return { read, write, previewDependency, recover, resolve, beforeLaunch, finish };
+  return {
+    read,
+    write,
+    readKnowledge,
+    writeKnowledge,
+    previewDependency,
+    recover,
+    resolve,
+    beforeLaunch,
+    finish,
+  };
 });
 
 export class Development extends Context.Service<Development, Effect.Success<typeof make>>()(

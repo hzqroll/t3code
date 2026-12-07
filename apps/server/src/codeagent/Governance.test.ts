@@ -14,7 +14,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSessionId,
   CommandId,
-  type CodeAgentGovernanceCommand,
+  CodeAgentGovernanceCommand,
 } from "@t3tools/contracts";
 import { FetchHttpClient } from "effect/http";
 import * as Effect from "effect/Effect";
@@ -120,7 +120,7 @@ it.live(
           const work = yield* git.prepare(attempt, repo);
           yield* fs.writeFileString(
             path.join(work, "acceptance.md"),
-            "Uses project/rules@1 for " + id,
+            "Uses project/rules@1 and global/rules@1 for " + id,
           );
           const candidate = {
             repositoryId: "ui",
@@ -236,7 +236,7 @@ it.live(
             criterion,
           });
         const trial = yield* observe("trial");
-        expect(trial.status).toBe("recorded");
+        expect(trial.status, JSON.stringify(trial)).toBe("recorded");
         yield* observe("repeat");
         const base = { scope: "project", requiredCommit: baseSha } as const;
         const publish = Effect.fnUntraced(function* (id: string) {
@@ -260,6 +260,74 @@ it.live(
           "rules-1",
         );
         yield* publish("rules-1");
+        const [legacy] = yield* db<{
+          content: string;
+          hash: string;
+        }>`SELECT content,content_hash AS hash FROM governance_asset WHERE id='rules-1'`;
+        expect(legacy!.content).toBe(JSON.stringify(knowledge));
+        const capture = {
+          category: "acceptance-rule",
+          decisionUse: "Decide whether the confirmation is complete",
+          applicability: "Confirmation button and accepted navigation flow",
+          reviewWhen: "The confirmation flow starts navigating away",
+        } as const;
+        const general = {
+          ...knowledge,
+          body: "Read the stable receipt after a timeout and retry only if it is absent",
+          capture: {
+            category: "verification-recovery",
+            decisionUse: "Decide whether to retry a write",
+            applicability: "An idempotent write with a stable receipt identifier",
+          },
+        } as const;
+        const generalDraft = {
+          action: "propose-knowledge",
+          scope: "global",
+          key: "rules",
+          requiredCommit: null,
+          baseVersion: 0,
+          content: general,
+        } as const;
+        const isCommand = Schema.is(CodeAgentGovernanceCommand);
+        const wire = {
+          ...generalDraft,
+          requestId,
+          routeVersion: 1,
+          commandId: CommandId.make("global-rules-1"),
+        };
+        expect(isCommand(wire)).toBe(true);
+        expect(isCommand({ ...wire, content: knowledge })).toBe(false);
+        expect(isCommand({ ...wire, action: "propose-asset", content: knowledge })).toBe(true);
+        expect(yield* deny({ ...generalDraft, content: { ...general, capture } })).toMatch(
+          /category for this scope/,
+        );
+        expect(yield* deny({ ...generalDraft, scope: "project", key: "wrong-scope" })).toMatch(
+          /category for this scope/,
+        );
+        expect(
+          yield* deny({
+            ...generalDraft,
+            content: { ...general, capture: { ...general.capture, decisionUse: "  " } },
+          }),
+        ).toMatch(/invalid/);
+        const firstGeneral = yield* send(generalDraft, "global-rules-1");
+        const generalVersion = firstGeneral.proposals.find((p) => p.id === "global-rules-1")!;
+        expect(generalVersion).toMatchObject({ content: general, scope: "global", version: null });
+        const replay = yield* send(generalDraft, "global-rules-1");
+        expect(replay.proposals.filter((p) => p.scope === "global" && p.key === "rules")).toEqual([
+          generalVersion,
+        ]);
+        const alteredDraft = {
+          ...generalDraft,
+          content: {
+            ...general,
+            capture: { ...general.capture, reviewWhen: "Receipt IDs change" },
+          },
+        };
+        expect((yield* send(alteredDraft, "global-rules-1").pipe(Effect.flip)).reason).toBe(
+          "command-conflict",
+        );
+        yield* publish("global-rules-1");
         const testcase = {
           kind: "case",
           body: "Click Run and stay on the same page",
@@ -272,6 +340,15 @@ it.live(
           "case-1",
         );
         yield* publish("case-1");
+        expect(
+          yield* deny({
+            ...generalDraft,
+            ...base,
+            key: "click",
+            baseVersion: 1,
+            content: { ...knowledge, capture },
+          }),
+        ).toMatch(/keeps its kind/);
         for (const k of ["left", "right"])
           yield* send(
             {
@@ -279,7 +356,7 @@ it.live(
               ...base,
               key: "rules",
               baseVersion: 1,
-              content: { ...knowledge, body: k },
+              content: { ...knowledge, capture: { ...capture, decisionUse: k } },
             },
             k,
           );
@@ -298,6 +375,22 @@ it.live(
         const second = yield* create("two", 2);
         requestId = "two";
         const state = yield* publish("left");
+        const left = state.proposals.find((p) => p.id === "left")!;
+        const right = state.proposals.find((p) => p.id === "right")!;
+        expect(left).toMatchObject({
+          content: { ...knowledge, capture: { ...capture, decisionUse: "left" } },
+          version: 2,
+        });
+        expect(left.contentHash).not.toBe(right.contentHash);
+        expect(
+          yield* deny({
+            action: "propose-asset",
+            ...base,
+            key: "rules",
+            baseVersion: 2,
+            content: knowledge,
+          }),
+        ).toMatch(/Keep the knowledge classification/);
         const assessment = state.applicability.find((a) => a.proposalId === "dependency-1");
         expect(state.checkedCandidateSha).toBe(second.sha);
         expect(assessment).toEqual({
@@ -315,15 +408,33 @@ it.live(
             note: "",
           }),
         ).toMatch(/concurrent/);
-        const restored = yield* send({
+        const rejected = yield* send({
+          action: "decide-asset",
+          decision: "return",
+          proposalId: right.id,
+          contentHash: right.contentHash,
+          note: "Rebase against the current criteria",
+        });
+        expect(rejected.proposals.find((p) => p.id === right.id)).toMatchObject({
+          decision: "return",
+          version: null,
+        });
+        const restore = {
           action: "restore-asset",
           ...base,
           key: "rules",
           version: 1,
           expectedVersion: 2,
           note: "Restore earlier rule",
-        });
+        } as const;
+        const restored = yield* send(restore, "restore-rules");
+        yield* send(restore, "restore-rules");
         expect(restored.proposals.find((p) => p.version === 3)?.content).toEqual(knowledge);
+        const [readback] = yield* db<{
+          content: string;
+          hash: string;
+        }>`SELECT content,content_hash AS hash FROM governance_asset WHERE id='rules-1'`;
+        expect(readback).toEqual(legacy);
         const use = {
           scope: "project",
           generation: 1,
@@ -352,6 +463,25 @@ it.live(
           ...use,
           key: "rules",
           receiptId: null,
+          citation: "acceptance.md",
+        });
+        const cited = yield* send({
+          action: "record-use",
+          ...use,
+          scope: "global",
+          key: "rules",
+          receiptId: null,
+          citation: "acceptance.md",
+        });
+        expect(cited.snapshot.find((row) => row.proposalId === "global-rules-1")).toMatchObject({
+          scope: "global",
+          generation: 1,
+          version: 1,
+        });
+        expect(cited.uses.find((row) => row.scope === "global")).toMatchObject({
+          key: "rules",
+          generation: 1,
+          version: 1,
           citation: "acceptance.md",
         });
         const executed = yield* send({ action: "run-case", ...use, key: "click" }, "execution");
@@ -428,9 +558,11 @@ it.live(
             note: "Confirm restored knowledge, quarantine and new gate",
           },
         ]);
-        expect(refreshed.snapshot.filter((r) => r.key === "rules").map((r) => r.version)).toEqual([
-          1, 3,
-        ]);
+        expect(
+          refreshed.snapshot
+            .filter((r) => r.scope === "project" && r.key === "rules")
+            .map((r) => r.version),
+        ).toEqual([1, 3]);
 
         yield* send(
           {
@@ -438,7 +570,7 @@ it.live(
             ...base,
             key: "rules",
             baseVersion: 3,
-            content: { ...knowledge, body: "left + right" },
+            content: { ...knowledge, body: "left + right", capture },
           },
           "resolved-rules",
         );
@@ -592,4 +724,124 @@ it.live(
       Effect.scoped,
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
     ),
+);
+
+it.effect(
+  "keeps matching checkout knowledge in one release history and preserves earlier snapshots",
+  () =>
+    Effect.gen(function* () {
+      const scratch = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const business = Gov.layer.pipe(
+        Layer.provide(Layer.mock(Validation.CandidateValidation)({})),
+        Layer.provideMerge(Review.layer),
+        Layer.provideMerge(Database.layerAt(scratch)),
+        Layer.provideMerge(Vcs.layer),
+      );
+      yield* Effect.gen(function* () {
+        const db = yield* Database.Database;
+        const review = yield* Review.Review;
+        const governance = yield* Gov.Governance;
+        const owner = {
+          subject: "one-time-token",
+          method: "browser-session-cookie",
+          sessionId: AuthSessionId.make("owner"),
+          scopes: [AuthOrchestrationOperateScope],
+        } as const;
+        yield* review.claim(owner, (yield* review.bootstrap()).code);
+        for (const project of ["original", "matched", "unrelated"]) {
+          yield* db`INSERT INTO development_project VALUES(${project},${project})`;
+          yield* db`INSERT INTO development_request VALUES(${project},${project},'Confirm',1)`;
+          yield* db`INSERT INTO development_route VALUES(${project},1,'simple',NULL,'',1,${owner.subject},${owner.sessionId})`;
+          yield* captureAssetSnapshot(db, project, 1, project, 1, owner.sessionId, "Initial route");
+        }
+        let command = 0;
+        const send = (requestId: string, input: Action) =>
+          governance.write(owner, {
+            requestId,
+            routeVersion: 1,
+            commandId: CommandId.make("shared-" + ++command),
+            ...input,
+          });
+        const read = (requestId: string) => governance.read(owner, { requestId, routeVersion: 1 });
+        const publish = Effect.fnUntraced(function* (
+          request: string,
+          key: string,
+          body: string,
+          baseVersion: number,
+        ) {
+          const drafted = yield* send(request, {
+            action: "propose-knowledge",
+            scope: "project",
+            key,
+            baseVersion,
+            requiredCommit: null,
+            content: {
+              kind: "knowledge",
+              body,
+              source: "Owner decision",
+              capture: {
+                category: "operations",
+                applicability: "Confirmation checks",
+                decisionUse: "Confirm changes",
+              },
+            },
+          });
+          const proposal = drafted.proposals.find(
+            (row) => row.key === key && row.decision === null,
+          );
+          if (!proposal) return yield* Effect.die("Missing draft");
+          yield* send(request, {
+            action: "decide-asset",
+            proposalId: proposal.id,
+            contentHash: proposal.contentHash,
+            decision: "approve",
+            note: "Confirmed",
+          });
+          return proposal.id;
+        });
+        const earlier = yield* publish("matched", "historical", "Retained local release", 0);
+        yield* send("matched", {
+          action: "refresh-snapshot",
+          expectedGeneration: 1,
+          note: "Earlier baseline",
+        });
+        yield* db`INSERT INTO knowledge_vault_project(project_id,canonical_scope) VALUES('matched','original') ON CONFLICT(project_id) DO UPDATE SET canonical_scope=excluded.canonical_scope`;
+        const first = yield* publish("original", "confirmation", "Original confirmation", 0);
+        const policy = JSON.stringify({
+          kind: "policy",
+          body: "Verification rounds",
+          source: "Owner decision",
+          rounds: 3,
+        });
+        yield* db`INSERT INTO governance_asset(id,project_scope,asset_key,base_version,content,content_hash,decision,version,status,proposed_by,request_id)
+          VALUES('original-policy','original','local-policy',0,${policy},${"a".repeat(64)},'approve',1,'active',${owner.sessionId},'original'),
+          ('matched-policy','matched','confirmation',0,${policy},${"b".repeat(64)},'approve',1,'active',${owner.sessionId},'matched')`;
+        const initial = yield* read("matched");
+        expect(initial.proposals.find(({ id }) => id === first)?.version).toBe(1);
+        expect(initial.proposals.some(({ id }) => id === "original-policy")).toBe(false);
+        expect(initial.proposals.find(({ id }) => id === "matched-policy")?.content.kind).toBe(
+          "policy",
+        );
+        expect(initial.proposals.find(({ id }) => id === earlier)?.historicalScope).toBe(true);
+        expect(initial.snapshot.find((entry) => entry.proposalId === earlier)?.generation).toBe(2);
+        expect((yield* read("unrelated")).proposals).toEqual([]);
+        const second = yield* publish("matched", "confirmation", "Revised confirmation", 1);
+        const restored = yield* send("matched", {
+          action: "restore-asset",
+          scope: "project",
+          key: "confirmation",
+          proposalId: first,
+          version: 1,
+          expectedVersion: 2,
+          note: "Restore original guidance",
+        });
+        const releases = (yield* read("original")).proposals;
+        expect(releases.find(({ id }) => id === second)?.version).toBe(2);
+        expect(releases.some(({ id }) => id === "matched-policy")).toBe(false);
+        expect(releases.find(({ version }) => version === 3)?.content.body).toBe(
+          "Original confirmation",
+        );
+        expect(restored.snapshot.find((entry) => entry.proposalId === earlier)?.generation).toBe(2);
+      }).pipe(Effect.provide(business));
+    }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
 );

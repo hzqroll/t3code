@@ -107,6 +107,19 @@ export const codeAgentGovernanceWrite = createEnvironmentRpcCommand(connectionAt
   tag: WS_METHODS.codeAgentGovernanceWrite,
 });
 
+export const codeAgentKnowledgeRead = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
+  label: WS_METHODS.codeAgentKnowledgeRead,
+  tag: WS_METHODS.codeAgentKnowledgeRead,
+  staleTimeMs: 0,
+  idleTtlMs: 0,
+  refreshIntervalMs: 10_000,
+});
+
+export const codeAgentKnowledgeWrite = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: WS_METHODS.codeAgentKnowledgeWrite,
+  tag: WS_METHODS.codeAgentKnowledgeWrite,
+});
+
 export const codeAgentDeliveryRead = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
   label: WS_METHODS.codeAgentDeliveryRead,
   tag: WS_METHODS.codeAgentDeliveryRead,

@@ -227,6 +227,7 @@ export const make = Effect.gen(function* () {
       codeAgentReview: true,
       codeAgentStages: true,
       codeAgentDevelopment: true,
+      codeAgentKnowledge: true,
       codeAgentAcceptance: true,
       codeAgentDependencyPreview: true,
       codeAgentValidation: true,

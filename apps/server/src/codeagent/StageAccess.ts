@@ -1,15 +1,27 @@
+import { CommandId, ProjectId, CodeAgentRouteReviewResult } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { Database } from "./Database.ts";
 import { RoleProfiles } from "./RoleProfiles.ts";
 import { STAGE_VERSION, STAGE_WORKFLOW, StageDispatch, StageError } from "./StageDispatch.ts";
 import { allowedRoleTool, DEVELOPMENT_THREAD_PREFIX, ROLE_THREAD_PREFIX } from "./roleIsolation.ts";
+import { approvedFullBrief } from "./GovernanceBaseline.ts";
+import { DevelopmentGit } from "./DevelopmentGit.ts";
+import {
+  captureKnowledgeContext,
+  knowledgeBrief,
+  recordKnowledgeCitations,
+} from "./KnowledgeContext.ts";
 import { DevelopmentAccess } from "./DevelopmentAccess.ts";
 import * as Option from "effect/Option";
+import { ProjectService } from "../project/ProjectService.ts";
 
 export { ROLE_THREAD_PREFIX };
+
+const encodeReview = Schema.encodeEffect(Schema.fromJsonString(CodeAgentRouteReviewResult));
 
 const make = Effect.gen(function* () {
   const hostDb = yield* SqlClient.SqlClient;
@@ -17,6 +29,8 @@ const make = Effect.gen(function* () {
   const roles = yield* RoleProfiles;
   const stages = yield* StageDispatch;
   const development = yield* Effect.serviceOption(DevelopmentAccess);
+  const git = yield* Effect.serviceOption(DevelopmentGit);
+  const projects = yield* Effect.serviceOption(ProjectService);
   const assignment = Effect.fn("CodeAgentStage.assignment")(function* (
     attemptId: string,
     runId: string,
@@ -43,6 +57,62 @@ const make = Effect.gen(function* () {
       return yield* new StageError({
         message: "The approved model, workspace or execution policy has changed.",
       });
+    if ("requestId" in attempt) {
+      if (Option.isNone(git) || Option.isNone(projects))
+        return yield* new StageError({ message: "The candidate repository is unavailable." });
+      const repository = git.value;
+      const { id, projectId, requirement, note, route, candidate } = yield* stages.routeCandidate(
+        attempt.requestId,
+        attempt.routeVersion,
+      );
+      if (candidate.sha !== attempt.candidateSha)
+        return yield* new StageError({ message: "The route candidate has changed." });
+      const change = yield* repository.reviewPatch(id, candidate.baseSha, candidate.sha);
+      const approved =
+        route === "full"
+          ? yield* approvedFullBrief(db, attempt.requestId, attempt.routeVersion)
+          : "";
+      const entries = yield* captureKnowledgeContext(db, {
+        attemptId,
+        projectId,
+        requestId: attempt.requestId,
+        routeVersion: attempt.routeVersion,
+        query: [
+          requirement,
+          note,
+          approved,
+          candidate.summary,
+          ...candidate.checks,
+          change.patch,
+        ].join("\n"),
+        verifyCommit: (sha) =>
+          repository
+            .contains(change.workspace, sha, candidate.baseSha)
+            .pipe(Effect.map((verified) => (verified ? [candidate.repositoryId] : []))),
+      });
+      yield* projects.value.bootstrap({
+        projectId: ProjectId.make("codeagent-reviewer-" + profile.id),
+        commandId: CommandId.make("codeagent-reviewer-project-" + attemptId),
+        title: "codeAgent reviewer",
+        workspaceRoot: checked.project,
+      });
+      yield* stages.bindRun(attemptId, runId);
+      return {
+        ...checked,
+        routeReview: true,
+        brief: [
+          "Independently review the submitted candidate. State concrete findings and missing evidence. Report the summary and findings with t3_submit_output.",
+          `Candidate ${candidate.sha} on baseline ${candidate.baseSha} in repository ${candidate.repositoryId}`,
+          `Owner requirement: ${requirement}`,
+          `Owner clarification: ${note}`,
+          ...(approved ? [approved] : []),
+          `Author summary: ${candidate.summary}`,
+          `Author checks: ${candidate.checks.join("\n")}`,
+          ...knowledgeBrief(entries),
+          `Git diff${change.truncated ? " (truncated)" : ""}:\n${change.patch}`,
+        ].join("\n\n"),
+      };
+    }
     const [artifact] = yield* db<{
       body: string;
     }>`SELECT body FROM artifact_revision r JOIN approval_decision d USING(revision)
@@ -99,7 +169,8 @@ const make = Effect.gen(function* () {
         (yield* development.value.active(threadId)) !== null
       );
     const row = yield* stages.byThread(threadId);
-    if (!allowedRoleTool(row.role, name)) return false;
+    if (!allowedRoleTool(row.role, name) || ("requestId" in row && name !== "t3_submit_output"))
+      return false;
     const live =
       yield* hostDb`SELECT 1 FROM workflow_runs WHERE run_id=${row.hostRunId} AND status IN ('running','waiting')`;
     if (!live.length || !row.hostRunId) return false;
@@ -130,10 +201,26 @@ const make = Effect.gen(function* () {
     attemptId: string,
     runId: string,
     threadId: string,
+    result?: typeof CodeAgentRouteReviewResult.Type,
   ) {
     const row = yield* stages.forRun(runId);
     if (row.attemptId !== attemptId || row.threadId !== threadId)
       return yield* new StageError({ message: "The result does not match the assigned thread." });
+    if ("requestId" in row) {
+      const [reported] = yield* db<{
+        result: string | null;
+      }>`SELECT result FROM route_review_attempt WHERE attempt_id=${attemptId}`;
+      if (reported?.result) return;
+      yield* assignment(attemptId, runId);
+      if (!result) return yield* new StageError({ message: "The route review report is missing." });
+      yield* db.withTransaction(
+        Effect.gen(function* () {
+          yield* recordKnowledgeCitations(db, attemptId, result.knowledgeCitations);
+          yield* db`UPDATE route_review_attempt SET result=${yield* encodeReview(result)} WHERE attempt_id=${attemptId} AND result IS NULL`;
+        }),
+      );
+      return;
+    }
     yield* assignment(attemptId, runId);
     const profile = (yield* roles.list()).find((p) => p.instanceId === row.instanceId);
     if (row.role === "reviewer" && profile?.testUrl) {

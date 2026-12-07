@@ -93,6 +93,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   codeAgentReview: Schema.optionalKey(Schema.Boolean),
   codeAgentStages: Schema.optionalKey(Schema.Boolean),
   codeAgentDevelopment: Schema.optionalKey(Schema.Boolean),
+  codeAgentKnowledge: Schema.optionalKey(Schema.Boolean),
   codeAgentAcceptance: Schema.optionalKey(Schema.Boolean),
   codeAgentDependencyPreview: Schema.optionalKey(Schema.Boolean),
   codeAgentValidation: Schema.optionalKey(Schema.Boolean),

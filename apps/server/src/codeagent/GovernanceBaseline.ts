@@ -2,8 +2,14 @@ import * as Schema from "effect/Schema";
 import { CodeAgentRequestError, CodeAgentValidationCriterion } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
+import { knowledgeProjectScope } from "./KnowledgeVaultScope.ts";
 
 type Db = SqlClient.SqlClient;
+
+export const visibleGovernanceAssets = (db: Db, projectId: string, knowledgeScope: string) => db`
+  (a.project_scope='' OR a.project_scope=CASE WHEN json_extract(a.content,'$.kind')='knowledge'
+    THEN ${knowledgeScope} ELSE ${projectId} END)`;
+
 export const conflict = (message: string) =>
   new CodeAgentRequestError({ reason: "stale-revision", message });
 
@@ -47,10 +53,11 @@ export const captureAssetSnapshot = Effect.fn("Governance.captureSnapshot")(func
   owner: string,
   note: string,
 ) {
+  const scope = yield* knowledgeProjectScope(db, projectId);
   yield* db`INSERT INTO governance_snapshot VALUES(${requestId},${routeVersion},${generation},${note},${owner})`;
   yield* db`INSERT INTO governance_snapshot_entry
     SELECT ${requestId},${routeVersion},${generation},a.id FROM governance_asset a WHERE
-    a.project_scope IN ('',${projectId}) AND a.version=(SELECT MAX(b.version) FROM governance_asset b
+    ${visibleGovernanceAssets(db, projectId, scope)} AND a.version=(SELECT MAX(b.version) FROM governance_asset b
     WHERE b.project_scope=a.project_scope AND b.asset_key=a.asset_key)`;
 });
 

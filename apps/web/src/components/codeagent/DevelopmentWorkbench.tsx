@@ -2,6 +2,7 @@ import { DependencyDiff, DependencyRouteForm } from "./DependencyRouteForm";
 import { AcceptanceWorkbench } from "./AcceptanceWorkbench";
 import { GovernanceWorkbench } from "./GovernanceWorkbench";
 import { DeploymentWorkbench } from "./DeploymentWorkbench";
+import { KnowledgeDirectoryInput, KnowledgeWorkbench } from "./KnowledgeWorkbench";
 import { CommandId, ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import type { CodeAgentDevelopmentCommand, CodeAgentDevelopmentState } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
@@ -19,6 +20,7 @@ import { Textarea } from "../ui/textarea";
 type Project = CodeAgentDevelopmentState["projects"][number];
 type Repository = Project["repositories"][number];
 type Request = Project["requests"][number];
+type Attempt = Request["attempts"][number];
 type Run = (command: CodeAgentDevelopmentCommand, done?: (id: string) => void) => void;
 
 const newCommand = () => CommandId.make(randomUUID());
@@ -104,6 +106,51 @@ function RepositoryForm({
   );
 }
 
+function RoleKnowledge({ knowledge }: { knowledge: NonNullable<Attempt["knowledge"]> }) {
+  if (knowledge.provided.length === 0 && knowledge.cited.length === 0) return null;
+  return (
+    <details className="space-y-2">
+      <summary className="cursor-pointer">
+        <T>Knowledge references</T>
+      </summary>
+      <dl className="space-y-2">
+        <div>
+          <dt className="font-medium">
+            <T>Knowledge provided to this role</T>
+          </dt>
+          <dd>
+            <ul className="space-y-1">
+              {knowledge.provided.map((item) => (
+                <li className="break-words" key={item.reference}>
+                  <code>{item.reference}</code>
+                </li>
+              ))}
+            </ul>
+          </dd>
+        </div>
+        <div>
+          <dt className="font-medium">
+            <T>Knowledge cited by this role</T>
+          </dt>
+          <dd>
+            {knowledge.cited.length === 0 ? (
+              <T>None</T>
+            ) : (
+              <ul className="space-y-1">
+                {knowledge.cited.map((item) => (
+                  <li className="break-words" key={item.reference}>
+                    <code>{item.reference}</code> · {item.use}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </dd>
+        </div>
+      </dl>
+    </details>
+  );
+}
+
 function RequirementDetails({
   requests,
   acceptanceSupported,
@@ -111,6 +158,7 @@ function RequirementDetails({
   request,
   repositories,
   profiles,
+  reviewerProfiles,
   env,
   run,
   disabled,
@@ -121,6 +169,7 @@ function RequirementDetails({
   request: Request;
   repositories: ReadonlyArray<Repository>;
   profiles: CodeAgentDevelopmentState["profiles"];
+  reviewerProfiles: NonNullable<CodeAgentDevelopmentState["reviewerProfiles"]>;
   env: EnvironmentId;
   run: Run;
   disabled: boolean;
@@ -131,6 +180,11 @@ function RequirementDetails({
   const author = request.attempts.find(
     (task) => task.kind === "author" && task.routeVersion === chosen?.version,
   );
+  const reviewer = request.attempts.find(
+    (task) => task.kind === "reviewer" && task.routeVersion === chosen?.version,
+  );
+  const canStartReviewer =
+    !reviewer || ["cancelled", "stopped", "skipped", "failed"].includes(reviewer.status);
   const current = request.outcomes.find((entry) => entry.routeVersion === chosen?.version);
   const repo = repositories.find((r) => r.id === chosen?.repositoryId);
   const [editingRoute, setEditingRoute] = useState(!chosen);
@@ -249,9 +303,15 @@ function RequirementDetails({
           {request.attempts.map((task) => (
             <li key={task.id} className="space-y-1 border-s-2 ps-3">
               <p className="font-medium">
-                {task.kind === "plan" ? <T>Route recommendation</T> : <T>Author</T>} · {task.model}{" "}
-                · {task.status}
-                {task.kind === "author" && (
+                {task.kind === "plan" ? (
+                  <T>Route recommendation</T>
+                ) : task.kind === "author" ? (
+                  <T>Author</T>
+                ) : (
+                  <T>Reviewer</T>
+                )}{" "}
+                · {task.model} · {task.status}
+                {task.kind !== "plan" && (
                   <>
                     {" "}
                     · <T>Revision</T> {task.routeVersion}
@@ -259,6 +319,24 @@ function RequirementDetails({
                 )}
               </p>
               {task.detail && <p>{task.detail}</p>}
+              {task.review && (
+                <div className="space-y-1">
+                  <h5 className="font-medium">
+                    <T>Reviewer findings</T>
+                  </h5>
+                  <p className="whitespace-pre-wrap break-words">{task.review.summary}</p>
+                  {task.review.findings.length > 0 && (
+                    <ul className="list-disc space-y-1 ps-5">
+                      {[...new Set(task.review.findings)].map((finding) => (
+                        <li className="whitespace-pre-wrap break-words" key={finding}>
+                          {finding}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+              {task.knowledge && <RoleKnowledge knowledge={task.knowledge} />}
               {task.threadId && (
                 <Link
                   className="underline underline-offset-4"
@@ -291,6 +369,7 @@ function RequirementDetails({
           requestId={request.id}
           routeVersion={chosen.version}
           route={chosen.route}
+          outcomes={request.outcomes}
           disabled={disabled}
         />
       )}
@@ -361,6 +440,41 @@ function RequirementDetails({
                   ))}
                 </ul>
               )}
+              {chosen?.version === routeVersion &&
+                reviewerProfiles.length > 0 &&
+                canStartReviewer && (
+                  <form
+                    method="post"
+                    className="flex flex-wrap items-end gap-2"
+                    onSubmit={(event) => {
+                      const profileId = field(fieldData(event), "profile");
+                      if (profileId)
+                        run({
+                          action: "start-reviewer",
+                          requestId: request.id,
+                          version: routeVersion,
+                          profileId,
+                          ...(reviewer ? { expectedAttemptId: reviewer.id } : {}),
+                        });
+                    }}
+                  >
+                    <label className={label}>
+                      <span>
+                        <T>Reviewer profile</T>
+                      </span>
+                      <select name="profile" className={select} disabled={disabled}>
+                        {reviewerProfiles.map((profile) => (
+                          <option key={profile.id} value={profile.id}>
+                            {profile.id} · {profile.model}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <Button type="submit" size="sm" disabled={disabled}>
+                      <T>Start reviewer</T>
+                    </Button>
+                  </form>
+                )}
             </>
           )}
         </div>
@@ -390,9 +504,11 @@ export function DevelopmentWorkbench({
   writable,
   acceptanceSupported = false,
   dependencySupported = false,
+  knowledgeSupported = false,
 }: {
   acceptanceSupported?: boolean;
   dependencySupported?: boolean;
+  knowledgeSupported?: boolean;
   env: EnvironmentId;
   writable: boolean;
 }) {
@@ -402,6 +518,7 @@ export function DevelopmentWorkbench({
   const query = useEnvironmentQuery(codeAgentDevelopment({ environmentId: env, input: {} }), m);
   const send = useAtomCommand(codeAgentDevelopmentWrite, { reportFailure: false });
   const [projectId, setProjectId] = useState("");
+  const [knowledgePath, setKnowledgePath] = useState("");
   const [requestId, setRequestId] = useState("");
   const [formKey, setFormKey] = useState("");
   const [repositoriesOpen, setRepositoriesOpen] = useState(true);
@@ -468,6 +585,7 @@ export function DevelopmentWorkbench({
                 onChange={(event) => {
                   setProjectId(event.target.value);
                   setRequestId("");
+                  setKnowledgePath("");
                   setError(null);
                 }}
               >
@@ -488,22 +606,55 @@ export function DevelopmentWorkbench({
                 key={project?.id ?? "first"}
                 method="post"
                 aria-label={gt`New project`}
-                className="mt-3 flex flex-wrap items-end gap-2"
+                className="mt-3 space-y-2"
                 onSubmit={(event) => {
                   const name = field(fieldData(event), "name");
-                  if (name)
-                    run({ action: "create-project", commandId: newCommand(), name }, setProjectId);
+                  if (name) {
+                    const path = knowledgePath.trim();
+                    run(
+                      {
+                        action: "create-project",
+                        commandId: newCommand(),
+                        name,
+                        ...(knowledgeSupported && path ? { knowledgePath: path } : {}),
+                      },
+                      (id) => {
+                        setProjectId(id);
+                        setKnowledgePath("");
+                      },
+                    );
+                  }
                 }}
               >
-                <label className="grid min-w-48 flex-1 gap-1 text-sm">
+                <label className={label}>
                   <span>
                     <T>Project name</T>
                   </span>
                   <Input name="name" required maxLength={120} disabled={disabled} />
                 </label>
-                <Button type="submit" size="sm" disabled={disabled}>
-                  <T>Create project</T>
-                </Button>
+                {knowledgeSupported && (
+                  <KnowledgeDirectoryInput
+                    value={knowledgePath}
+                    onChange={setKnowledgePath}
+                    disabled={disabled}
+                  />
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <Button type="submit" size="sm" disabled={disabled}>
+                    <T>Create project</T>
+                  </Button>
+                  {knowledgeSupported && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={disabled}
+                      onClick={() => setKnowledgePath("")}
+                    >
+                      <T>Use project directory</T>
+                    </Button>
+                  )}
+                </div>
               </form>
             </details>
           )}
@@ -557,6 +708,14 @@ export function DevelopmentWorkbench({
                   )}
                 </div>
               </details>
+              {knowledgeSupported && (
+                <KnowledgeWorkbench
+                  key={project.id}
+                  env={env}
+                  projectId={project.id}
+                  writable={writable}
+                />
+              )}
               {writable && (
                 <form
                   key={project.id + ":" + (request?.id ?? "first")}
@@ -627,6 +786,7 @@ export function DevelopmentWorkbench({
                   request={request}
                   repositories={project.repositories}
                   profiles={data.profiles}
+                  reviewerProfiles={data.reviewerProfiles ?? []}
                   env={env}
                   run={run}
                   disabled={disabled}

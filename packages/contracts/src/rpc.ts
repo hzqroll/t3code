@@ -74,6 +74,11 @@ import {
   CodeAgentGovernanceState,
 } from "./codeAgentGovernance.ts";
 import {
+  CodeAgentKnowledgeCommand,
+  CodeAgentKnowledgeQuery,
+  CodeAgentKnowledgeState,
+} from "./codeAgentKnowledge.ts";
+import {
   CodeAgentDeploymentQuery,
   CodeAgentDeploymentWrite,
   CodeAgentDeploymentReport,
@@ -655,6 +660,8 @@ export const WS_METHODS = {
   codeAgentAcceptanceWrite: "codeAgent.acceptance.write",
   codeAgentGovernanceRead: "codeAgent.governance.read",
   codeAgentGovernanceWrite: "codeAgent.governance.write",
+  codeAgentKnowledgeRead: "codeAgent.knowledge.read",
+  codeAgentKnowledgeWrite: "codeAgent.knowledge.write",
   codeAgentDeploymentRead: "codeAgent.deployment.read",
   codeAgentDeploymentWrite: "codeAgent.deployment.write",
   codeAgentDeliveryRead: "codeAgent.delivery.read",
@@ -885,6 +892,16 @@ const codeAgentReviewRpcs = [
   Rpc.make(WS_METHODS.codeAgentGovernanceWrite, {
     payload: CodeAgentGovernanceCommand,
     success: CodeAgentGovernanceState,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentKnowledgeRead, {
+    payload: CodeAgentKnowledgeQuery,
+    success: CodeAgentKnowledgeState,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentKnowledgeWrite, {
+    payload: CodeAgentKnowledgeCommand,
+    success: CodeAgentKnowledgeState,
     error: codeAgentError,
   }),
   Rpc.make(WS_METHODS.codeAgentDeploymentRead, {

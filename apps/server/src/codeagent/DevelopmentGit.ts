@@ -76,6 +76,20 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  const contains = Effect.fn("DevelopmentGit.contains")(
+    function* (folder: string, ancestor: string, baseline: string) {
+      if (!objectId.test(ancestor) || !objectId.test(baseline)) return false;
+      return (
+        (yield* git(
+          folder,
+          ["--no-replace-objects", "merge-base", "--is-ancestor", ancestor, baseline],
+          true,
+        )).exitCode === 0
+      );
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
   const paths = Effect.fn("DevelopmentGit.paths")(function* (id: string) {
     if (!/^[0-9a-f]{32}$/.test(id)) return yield* fail("Invalid worktree assignment.");
     const base = path.join(yield* fs.realPath(config.stateDir), "codeagent", "development");
@@ -238,7 +252,34 @@ const make = Effect.gen(function* () {
     yield* work.git(["archive", "--format=zip", "--output=" + output, sha]);
     return { sha, tree };
   });
-  return { inspect, prepare, verify, commit, executionSnapshot, archiveBuild };
+  const reviewPatch = Effect.fn("DevelopmentGit.reviewPatch")(function* (
+    id: string,
+    baseSha: string,
+    sha: string,
+  ) {
+    if (!objectId.test(baseSha) || !objectId.test(sha))
+      return yield* fail("Invalid candidate commit.");
+    const work = yield* verify(id);
+    const lineage = yield* work.git(["rev-list", "--parents", "-n", "1", sha]);
+    if (lineage.stdout.trim() !== `${sha} ${baseSha}`)
+      return yield* fail("The review candidate no longer matches its pinned baseline.");
+    const diff = yield* work.git(["diff", "--no-ext-diff", "--no-textconv", baseSha, sha, "--"]);
+    return {
+      workspace: work.workspace,
+      patch: diff.stdout.slice(0, 20_000),
+      truncated: diff.stdoutTruncated || diff.stdout.length > 20_000,
+    };
+  });
+  return {
+    inspect,
+    contains,
+    prepare,
+    verify,
+    commit,
+    executionSnapshot,
+    archiveBuild,
+    reviewPatch,
+  };
 });
 
 export class DevelopmentGit extends Context.Service<DevelopmentGit, Effect.Success<typeof make>>()(

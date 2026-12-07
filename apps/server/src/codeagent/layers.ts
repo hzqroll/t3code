@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
+import { syncKnowledgeVaults } from "./KnowledgeVault.ts";
 import * as PullRequestProviderRegistry from "../pullRequest/PullRequestProviderRegistry.ts";
 import * as Deployment from "./Deployment.ts";
 import * as FinalAcceptance from "./FinalAcceptance.ts";
@@ -34,6 +37,19 @@ export const execution = Layer.mergeAll(
   StageWorkbench.layer,
   Development.layer,
 ).pipe(Layer.provideMerge(Layer.merge(evidence, developmentAccess)));
+
+export const knowledgePolling = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const db = yield* Database.Database;
+    yield* syncKnowledgeVaults(db).pipe(
+      Effect.catch(() =>
+        Effect.logWarning("Could not synchronize codeAgent engineering knowledge"),
+      ),
+      Effect.repeat(Schedule.spaced(Development.KNOWLEDGE_VAULT_SYNC_INTERVAL)),
+      Effect.forkScoped,
+    );
+  }),
+).pipe(Layer.provide(Database.layer));
 
 export const validation = CandidateValidation.layer.pipe(
   Layer.provide(CandidateBrowserCheck.layer.pipe(Layer.provide(StaticCandidateSite.layer))),

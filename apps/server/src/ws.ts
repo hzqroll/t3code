@@ -2565,6 +2565,14 @@ export const layerWsRpc = (
           Option.isSome(development)
             ? development.value.write(currentSession, input, workflows)
             : unavailableDevelopment,
+        [WS_METHODS.codeAgentKnowledgeRead]: ({ projectId }) =>
+          Option.isSome(development)
+            ? development.value.readKnowledge(currentSession, projectId)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentKnowledgeWrite]: (input) =>
+          Option.isSome(development)
+            ? development.value.writeKnowledge(currentSession, input)
+            : unavailableDevelopment,
         [WS_METHODS.codeAgentStartStage]: (input) =>
           stageWorkbench.start(currentSession, input, workflows),
         [WS_METHODS.codeAgentDeploymentRead]: (input) =>

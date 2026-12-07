@@ -1,6 +1,8 @@
 import {
   CommandId,
   type EnvironmentId,
+  type CodeAgentDevelopmentState,
+  type CodeAgentKnowledgeCategory,
   type CodeAgentGovernanceCommand,
   type CodeAgentGovernanceState,
   type CodeAgentValidationReceipt,
@@ -24,13 +26,21 @@ import {
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
+import {
+  AssetDraft,
+  knowledgeCategoryLabels,
+  type KnowledgeRevision,
+} from "./GovernanceAssetDraft";
 
+type DevelopmentOutcomes =
+  CodeAgentDevelopmentState["projects"][number]["requests"][number]["outcomes"];
 type Props = {
   env: EnvironmentId;
   requestId: string;
   routeVersion: number;
   route: "simple" | "full";
   disabled: boolean;
+  outcomes: DevelopmentOutcomes;
 };
 type Action = CodeAgentGovernanceCommand extends infer C
   ? C extends CodeAgentGovernanceCommand
@@ -197,109 +207,40 @@ function DocumentStage({
   );
 }
 
-function AssetDraft({
-  send,
-  receipts,
+function assetReference(scope: Proposal["scope"], key: string, version: number | null) {
+  return version === null ? `${scope}/${key}` : `${scope}/${key}@${version}`;
+}
+
+export function KnowledgeCaptureDetails({
+  content,
 }: {
-  send: Submit;
-  receipts: readonly CodeAgentValidationReceipt[];
+  content: Extract<Proposal["content"], { kind: "knowledge" }>;
 }) {
-  const [kind, setKind] = useState<Proposal["content"]["kind"]>("knowledge");
-  const gt = useGT();
+  const { capture } = content;
+  if (!capture) return null;
   return (
-    <form
-      aria-label={gt`Propose an asset revision`}
-      className="grid gap-2"
-      onSubmit={(e) => {
-        const f = parse(e);
-        const body = value(f, "body"),
-          source = value(f, "source");
-        const trial = receipts.find((r) => r.id === value(f, "trial"));
-        if (kind === "case" && !trial) return;
-        const content =
-          kind === "knowledge"
-            ? { kind, body, source }
-            : kind === "policy"
-              ? { kind, body, source, rounds: Number(value(f, "rounds")) }
-              : { kind, body, source, criterion: trial!.criterion, trialReceiptId: trial!.id };
-        send({
-          action: "propose-asset",
-          scope: kind === "knowledge" && value(f, "scope") === "global" ? "global" : "project",
-          key: value(f, "key"),
-          baseVersion: Number(value(f, "base")),
-          requiredCommit: value(f, "commit") || null,
-          content,
-        });
-      }}
-    >
-      <label>
-        <T>Asset type</T>
-        <select
-          className="block"
-          value={kind}
-          onChange={(e) => setKind(e.target.value as typeof kind)}
-        >
-          <option value="knowledge">{gt`Knowledge`}</option>
-          <option value="case">{gt`Regression case`}</option>
-          <option value="policy">{gt`Verification policy`}</option>
-        </select>
-      </label>
-      {kind === "knowledge" && (
-        <label>
-          <T>Scope</T>
-          <select name="scope" className="block">
-            <option value="project">{gt`Project`}</option>
-            <option value="global">{gt`Global`}</option>
-          </select>
-        </label>
-      )}
-      <div className="flex flex-wrap gap-2">
-        <label>
-          <T>Stable asset key</T>
-          <Input name="key" required maxLength={200} />
-        </label>
-        <label>
-          <T>Parent release</T>
-          <Input type="number" name="base" required min={0} defaultValue={0} />
-        </label>
+    <dl className="my-2 space-y-2">
+      <div>
+        <dt className="font-medium">
+          <T>Decision this informs</T>
+        </dt>
+        <dd className="whitespace-pre-wrap break-words">{capture.decisionUse}</dd>
       </div>
-      <label>
-        <T>Source and revision</T>
-        <Input name="source" required />
-      </label>
-      <label>
-        <T>Content and applicability</T>
-        <Textarea name="body" required maxLength={32768} />
-      </label>
-      <label>
-        <T>Required commit, if applicable</T>
-        <Input name="commit" spellCheck={false} pattern="[0-9a-f]{40}|[0-9a-f]{64}" />
-      </label>
-      {kind === "case" && (
-        <label>
-          <T>Passing trial execution</T>
-          <select className="block" required name="trial" defaultValue="">
-            <option value="">{gt`Select execution`}</option>
-            {receipts
-              .filter((r) => r.status === "recorded")
-              .map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.id} · {r.candidateSha.slice(0, 12)}
-                </option>
-              ))}
-          </select>
-        </label>
+      <div>
+        <dt className="font-medium">
+          <T>Applies when</T>
+        </dt>
+        <dd className="whitespace-pre-wrap break-words">{capture.applicability}</dd>
+      </div>
+      {capture.reviewWhen && (
+        <div>
+          <dt className="font-medium">
+            <T>Review when</T>
+          </dt>
+          <dd className="whitespace-pre-wrap break-words">{capture.reviewWhen}</dd>
+        </div>
       )}
-      {kind === "policy" && (
-        <label>
-          <T>Minimum complete rounds</T>
-          <Input type="number" name="rounds" min={2} max={20} defaultValue={2} required />
-        </label>
-      )}
-      <Button size="sm" type="submit" variant="outline">
-        <T>Propose revision</T>
-      </Button>
-    </form>
+    </dl>
   );
 }
 
@@ -307,13 +248,25 @@ function AssetRecord({
   p,
   state,
   send,
+  onRevise,
 }: {
   p: Proposal;
   state: CodeAgentGovernanceState;
   send: Submit;
+  onRevise: (revision: KnowledgeRevision & { id: string }) => void;
 }) {
   const gt = useGT();
-  const versions = state.proposals.filter((a) => a.scope === p.scope && a.key === p.key);
+  const m = useMessages();
+  const knowledge = p.content.kind === "knowledge" ? p.content : undefined;
+  const versions = p.historicalScope
+    ? []
+    : state.proposals.filter(
+        (a) =>
+          !a.historicalScope &&
+          a.scope === p.scope &&
+          a.key === p.key &&
+          a.content.kind === p.content.kind,
+      );
   const head = versions.reduce((n, a) => Math.max(n, a.version ?? 0), 0);
   const parent = versions.find((a) => a.version === p.baseVersion && a.version !== null);
   const comparison = state.comparisons.filter((c) => c.proposalId === p.id);
@@ -322,7 +275,18 @@ function AssetRecord({
   return (
     <details className="rounded border p-2">
       <summary>
-        {p.scope}/{p.key} · {p.version ?? gt`Proposal`} ·{" "}
+        <code className="break-all">{assetReference(p.scope, p.key, p.version)}</code>
+        {p.version === null && <> · {gt`Proposal`}</>}
+        {knowledge && (
+          <>
+            {" "}
+            ·{" "}
+            {knowledge.capture
+              ? m(knowledgeCategoryLabels[knowledge.capture.category])
+              : gt`Needs classification`}
+          </>
+        )}{" "}
+        ·{" "}
         {p.status === "quarantined"
           ? gt`Quarantined`
           : p.decision === "approve"
@@ -332,7 +296,8 @@ function AssetRecord({
               : gt`Pending decision`}
       </summary>
       <p className="mt-2 break-all">{p.content.source}</p>
-      <pre className="whitespace-pre-wrap">{p.content.body}</pre>
+      <pre className="whitespace-pre-wrap break-words">{p.content.body}</pre>
+      {knowledge && <KnowledgeCaptureDetails content={knowledge} />}
       {p.requiredCommit && <code className="break-all">{p.requiredCommit}</code>}
       {p.content.kind === "case" && (
         <p>
@@ -352,9 +317,12 @@ function AssetRecord({
           </summary>
           <pre className="whitespace-pre-wrap">{parent.content.body}</pre>
           <p>{parent.content.source}</p>
+          {parent.content.kind === "knowledge" && (
+            <KnowledgeCaptureDetails content={parent.content} />
+          )}
         </details>
       )}
-      {p.decision === null && p.baseVersion !== head && (
+      {!p.historicalScope && p.decision === null && p.baseVersion !== head && (
         <p role="status">
           <T>
             A newer version was published. Compare the current release and propose against that
@@ -362,7 +330,7 @@ function AssetRecord({
           </T>
         </p>
       )}
-      {p.content.kind === "policy" && !p.decision && !comparison.length && (
+      {!p.historicalScope && p.content.kind === "policy" && !p.decision && !comparison.length && (
         <form
           className="grid gap-2"
           onSubmit={(e) => {
@@ -416,11 +384,13 @@ function AssetRecord({
           ))}
         </ul>
       )}
-      <label>
-        <T>Decision note</T>
-        <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} />
-      </label>
-      {!p.decision && (
+      {!p.historicalScope && (
+        <label>
+          <T>Decision note</T>
+          <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} />
+        </label>
+      )}
+      {!p.historicalScope && !p.decision && (
         <div className="flex gap-2">
           <Button
             size="sm"
@@ -456,7 +426,26 @@ function AssetRecord({
           </Button>
         </div>
       )}
-      {p.version && p.version < head && p.status === "active" && (
+      {!p.historicalScope && knowledge && p.decision && (
+        <Button
+          size="sm"
+          type="button"
+          variant="outline"
+          onClick={() =>
+            onRevise({
+              id: p.id,
+              scope: p.scope,
+              key: p.key,
+              baseVersion: head,
+              requiredCommit: p.requiredCommit,
+              content: knowledge,
+            })
+          }
+        >
+          <T>Revise knowledge</T>
+        </Button>
+      )}
+      {!p.historicalScope && p.version && p.version < head && p.status === "active" && (
         <Button
           size="sm"
           type="button"
@@ -464,6 +453,7 @@ function AssetRecord({
           onClick={() =>
             send({
               action: "restore-asset",
+              proposalId: p.id,
               scope: p.scope,
               key: p.key,
               version: p.version!,
@@ -497,9 +487,15 @@ function AssetRecord({
   );
 }
 
-export function GovernanceWorkbench({ env, requestId, routeVersion, route, disabled }: Props) {
-  const m = useMessages(),
-    gt = useGT();
+export function GovernanceWorkbench({
+  env,
+  requestId,
+  routeVersion,
+  route,
+  disabled,
+  outcomes,
+}: Props) {
+  const m = useMessages();
   const [candidateSha, setCandidateSha] = useState("");
   const query = useEnvironmentQuery(
     codeAgentGovernanceRead({
@@ -568,156 +564,262 @@ export function GovernanceWorkbench({ env, requestId, routeVersion, route, disab
                 )}
             </>
           )}
-          <details>
-            <summary>
-              <T>Knowledge, regression cases and verification policies</T>
-            </summary>
-            <div className="grid gap-3 py-2">
-              <AssetDraft send={send} receipts={receipts.data ?? []} />
-              {state.proposals.map((p) => (
-                <AssetRecord key={p.id} p={p} state={state} send={send} />
-              ))}
-              <h5>
-                <T>Asset snapshot</T> · {state.generation}
-              </h5>
-              <form
-                onSubmit={(e) =>
-                  send({
-                    action: "refresh-snapshot",
-                    expectedGeneration: state.generation,
-                    note: value(parse(e), "reason"),
-                  })
-                }
-              >
-                <label>
-                  <T>Reason for changing this baseline</T>
-                  <Input name="reason" required />
-                </label>
-                <Button size="sm" type="submit">
-                  <T>Adopt current releases</T>
-                </Button>
-              </form>
-              {state.confirmations.map((c) => (
-                <p key={c.generation}>
-                  <T>Confirmed baseline</T> {c.generation} · {c.note} · {c.owner}
-                </p>
-              ))}
-              {state.candidates.length > 0 && (
-                <label>
-                  <T>Candidate commit</T>
-                  <select
-                    className="block"
-                    value={state.checkedCandidateSha ?? ""}
-                    onChange={(e) => setCandidateSha(e.target.value)}
-                  >
-                    {state.candidates.map((c) => (
-                      <option key={c.repositoryId + c.sha} value={c.sha}>
-                        {c.repositoryId} · {c.sha.slice(0, 12)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {state.snapshot.map((entry) => (
-                <article key={entry.generation + ":" + entry.proposalId}>
-                  <p>
-                    {entry.generation} ·{" "}
-                    <code>
-                      {entry.scope}/{entry.key}@{entry.version}
-                    </code>{" "}
-                    · {entry.status === "active" ? gt`Active` : gt`Quarantined`}
-                  </p>
-                  {entry.generation === state.generation &&
-                    state.applicability
-                      .filter((a) => a.proposalId === entry.proposalId)
-                      .map((a) => (
-                        <p key={a.proposalId}>
-                          {a.status === "applicable"
-                            ? gt`Ready`
-                            : a.status === "quarantined"
-                              ? gt`Quarantined`
-                              : a.status === "missing-commit"
-                                ? gt`Blocked`
-                                : gt`Diagnostic`}
-                          {a.requiredCommit && (
-                            <>
-                              {" "}
-                              · <T>Required commit, if applicable</T>{" "}
-                              <code>{a.requiredCommit}</code>
-                            </>
-                          )}
-                        </p>
-                      ))}
-                  {entry.generation === state.generation &&
-                    entry.status === "active" &&
-                    state.applicability.some(
-                      (a) => a.proposalId === entry.proposalId && a.status === "applicable",
-                    ) &&
-                    state.proposals.find((p) => p.id === entry.proposalId)?.content.kind !==
-                      "policy" && (
-                      <form
-                        onSubmit={(e) => {
-                          const f = parse(e);
-                          const ref = {
-                            scope: entry.scope,
-                            key: entry.key,
-                            version: entry.version,
-                            generation: entry.generation,
-                            candidateSha: state.checkedCandidateSha!,
-                          };
-                          if (
-                            state.proposals.find((p) => p.id === entry.proposalId)?.content.kind ===
-                            "case"
-                          )
-                            send({ action: "run-case", ...ref });
-                          else
-                            send({
-                              action: "record-use",
-                              ...ref,
-                              citation: value(f, "citation"),
-                              receiptId: null,
-                            });
-                        }}
-                      >
-                        {state.proposals.find((p) => p.id === entry.proposalId)?.content.kind ===
-                        "case" ? (
-                          <Button size="sm" type="submit">
-                            <T>Execute pinned case</T>
-                          </Button>
-                        ) : (
-                          <>
-                            <label>
-                              <T>Candidate artifact path or approved document revision</T>
-                              <Input
-                                name="citation"
-                                placeholder={gt`For example, design@2`}
-                                required
-                              />
-                            </label>
-                            <Button size="sm" type="submit">
-                              <T>Verify citation</T>
-                            </Button>
-                          </>
-                        )}
-                      </form>
-                    )}
-                </article>
-              ))}
-              {state.uses.map((u) => (
-                <p key={[u.generation, u.scope, u.key, u.candidateSha, u.citation].join(":")}>
-                  {u.scope}/{u.key}@{u.version} · {u.candidateSha.slice(0, 12)} · {u.citation} ·{" "}
-                  {u.executionStatus === "recorded"
-                    ? gt`Recorded`
-                    : u.executionStatus === "diagnostic"
-                      ? gt`Diagnostic`
-                      : gt`Cited`}{" "}
-                  {u.reason}
-                </p>
-              ))}
-            </div>
-          </details>
+          <GovernanceAssets
+            state={state}
+            send={send}
+            requestId={requestId}
+            routeVersion={routeVersion}
+            receipts={receipts.data ?? []}
+            outcomes={outcomes}
+            onCandidateChange={setCandidateSha}
+          />
         </fieldset>
       )}
     </section>
+  );
+}
+
+function focusDraftKey(input: HTMLInputElement | null) {
+  input?.focus();
+}
+
+export function GovernanceAssets({
+  state,
+  send,
+  requestId,
+  routeVersion,
+  receipts,
+  outcomes,
+  onCandidateChange,
+}: {
+  state: CodeAgentGovernanceState;
+  send: Submit;
+  requestId: string;
+  routeVersion: number;
+  receipts: readonly CodeAgentValidationReceipt[];
+  outcomes: DevelopmentOutcomes;
+  onCandidateChange: (sha: string) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const [revision, setRevision] = useState<(KnowledgeRevision & { id: string }) | null>(null);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("");
+  const candidates = outcomes.flatMap(({ routeVersion: version, result }) =>
+    version === routeVersion && result.outcome === "candidate" ? [result.candidate] : [],
+  );
+  const categoryOptions = Object.keys(knowledgeCategoryLabels) as CodeAgentKnowledgeCategory[];
+  const searchText = search.trim();
+  const isVersionedReference = /^(?:global|project)\/.+@\d+$/.test(searchText);
+  const matches = (record: Pick<Proposal, "scope" | "key" | "version">, proposal?: Proposal) => {
+    const reference = assetReference(record.scope, record.key, record.version);
+    return (
+      (isVersionedReference
+        ? reference === searchText
+        : reference.toLowerCase().includes(searchText.toLowerCase())) &&
+      (!filter ||
+        (proposal?.content.kind === "knowledge" &&
+          (proposal.content.capture?.category ?? "unclassified") === filter))
+    );
+  };
+  const proposalsById = new Map(state.proposals.map((p) => [p.id, p]));
+  const proposals = state.proposals.filter((p) => matches(p, p));
+  const snapshot = state.snapshot.filter((entry) =>
+    matches(entry, proposalsById.get(entry.proposalId)),
+  );
+
+  return (
+    <details>
+      <summary>
+        <T>Knowledge, regression cases and verification policies</T>
+      </summary>
+      <div className="grid gap-3 py-2">
+        <div hidden={revision !== null}>
+          <AssetDraft
+            {...{ send, requestId, routeVersion, receipts, candidates }}
+            documents={state.documents}
+          />
+        </div>
+        {revision && (
+          <AssetDraft
+            key={revision.id}
+            {...{ send, requestId, routeVersion, receipts, candidates, revision }}
+            documents={state.documents}
+            draftKeyRef={focusDraftKey}
+            onCancelRevision={() => setRevision(null)}
+          />
+        )}
+        <search aria-label={gt`Find assets`} className="flex flex-wrap gap-2">
+          <label>
+            <T>Search asset keys or references</T>
+            <Input
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </label>
+          <label>
+            <T>Filter by knowledge category</T>
+            <select
+              className="block max-w-full"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+            >
+              <option value="">{gt`All categories`}</option>
+              <option value="unclassified">{gt`Needs classification`}</option>
+              {categoryOptions.map((category) => (
+                <option key={category} value={category}>
+                  {m(knowledgeCategoryLabels[category])}
+                </option>
+              ))}
+            </select>
+          </label>
+        </search>
+        {proposals.map((p) => (
+          <AssetRecord key={p.id} p={p} state={state} send={send} onRevise={setRevision} />
+        ))}
+        {(filter || search.trim()) && proposals.length === 0 && snapshot.length === 0 && (
+          <p role="status">
+            <T>No matching assets</T>
+          </p>
+        )}
+        <h5>
+          <T>Asset snapshot</T> · {state.generation}
+        </h5>
+        <form
+          onSubmit={(e) =>
+            send({
+              action: "refresh-snapshot",
+              expectedGeneration: state.generation,
+              note: value(parse(e), "reason"),
+            })
+          }
+        >
+          <label>
+            <T>Reason for changing this baseline</T>
+            <Input name="reason" required />
+          </label>
+          <Button size="sm" type="submit">
+            <T>Adopt current releases</T>
+          </Button>
+        </form>
+        {state.confirmations.map((c) => (
+          <p key={c.generation}>
+            <T>Confirmed baseline</T> {c.generation} · {c.note} · {c.owner}
+          </p>
+        ))}
+        {state.candidates.length > 0 && (
+          <label>
+            <T>Candidate commit</T>
+            <select
+              className="block"
+              value={state.checkedCandidateSha ?? ""}
+              onChange={(e) => onCandidateChange(e.target.value)}
+            >
+              {state.candidates.map((c) => (
+                <option key={c.repositoryId + c.sha} value={c.sha}>
+                  {c.repositoryId} · {c.sha.slice(0, 12)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {snapshot.map((entry) => {
+          const content = proposalsById.get(entry.proposalId)?.content;
+          return (
+            <article key={entry.generation + ":" + entry.proposalId}>
+              <p>
+                {entry.generation} ·{" "}
+                <code>{assetReference(entry.scope, entry.key, entry.version)}</code> ·{" "}
+                {entry.status === "active" ? gt`Active` : gt`Quarantined`}
+                {content?.kind === "knowledge" && (
+                  <>
+                    {" "}
+                    ·{" "}
+                    {content.capture
+                      ? m(knowledgeCategoryLabels[content.capture.category])
+                      : gt`Needs classification`}
+                  </>
+                )}
+              </p>
+              {entry.generation === state.generation &&
+                state.applicability
+                  .filter((a) => a.proposalId === entry.proposalId)
+                  .map((a) => (
+                    <p key={a.proposalId}>
+                      {a.status === "applicable"
+                        ? gt`Ready`
+                        : a.status === "quarantined"
+                          ? gt`Quarantined`
+                          : a.status === "missing-commit"
+                            ? gt`Blocked`
+                            : gt`Diagnostic`}
+                      {a.requiredCommit && (
+                        <>
+                          {" "}
+                          · <T>Required commit, if applicable</T> <code>{a.requiredCommit}</code>
+                        </>
+                      )}
+                    </p>
+                  ))}
+              {entry.generation === state.generation &&
+                entry.status === "active" &&
+                state.applicability.some(
+                  (a) => a.proposalId === entry.proposalId && a.status === "applicable",
+                ) &&
+                content?.kind !== "policy" && (
+                  <form
+                    onSubmit={(e) => {
+                      const f = parse(e);
+                      const ref = {
+                        scope: entry.scope,
+                        key: entry.key,
+                        version: entry.version,
+                        generation: entry.generation,
+                        candidateSha: state.checkedCandidateSha!,
+                      };
+                      if (content?.kind === "case") send({ action: "run-case", ...ref });
+                      else
+                        send({
+                          action: "record-use",
+                          ...ref,
+                          citation: value(f, "citation"),
+                          receiptId: null,
+                        });
+                    }}
+                  >
+                    {content?.kind === "case" ? (
+                      <Button size="sm" type="submit">
+                        <T>Execute pinned case</T>
+                      </Button>
+                    ) : (
+                      <>
+                        <label>
+                          <T>Candidate artifact path or approved document revision</T>
+                          <Input name="citation" placeholder={gt`For example, design@2`} required />
+                        </label>
+                        <Button size="sm" type="submit">
+                          <T>Verify citation</T>
+                        </Button>
+                      </>
+                    )}
+                  </form>
+                )}
+            </article>
+          );
+        })}
+        {state.uses.map((u) => (
+          <p key={[u.generation, u.scope, u.key, u.candidateSha, u.citation].join(":")}>
+            {u.scope}/{u.key}@{u.version} · {u.candidateSha.slice(0, 12)} · {u.citation} ·{" "}
+            {u.executionStatus === "recorded"
+              ? gt`Recorded`
+              : u.executionStatus === "diagnostic"
+                ? gt`Diagnostic`
+                : gt`Cited`}{" "}
+            {u.reason}
+          </p>
+        ))}
+      </div>
+    </details>
   );
 }

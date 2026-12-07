@@ -114,6 +114,18 @@ const open = Effect.gen(function* () {
       round INTEGER NOT NULL CHECK(round > 0), payload TEXT NOT NULL, boot TEXT NOT NULL, receipt_json TEXT, png BLOB,
       UNIQUE(attempt_id,round)
     )`;
+      yield* sql`CREATE TABLE IF NOT EXISTS knowledge_command (id TEXT PRIMARY KEY, payload TEXT NOT NULL)`;
+      yield* sql`CREATE TABLE IF NOT EXISTS knowledge_role_context (
+        attempt_id TEXT PRIMARY KEY, entries TEXT NOT NULL, citations TEXT
+      )`;
+      yield* sql`CREATE TABLE IF NOT EXISTS route_review_attempt (
+        attempt_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, route_version INTEGER NOT NULL,
+        candidate_sha TEXT NOT NULL, profile_id TEXT NOT NULL, project TEXT NOT NULL,
+        instance_id TEXT NOT NULL, model TEXT NOT NULL, policy_id TEXT NOT NULL,
+        host_run_id TEXT UNIQUE, thread_id TEXT UNIQUE, result TEXT,
+        FOREIGN KEY(request_id,route_version) REFERENCES development_route(request_id,version)
+      )`;
+      yield* sql`CREATE INDEX IF NOT EXISTS route_review_by_route ON route_review_attempt(request_id,route_version)`;
       yield* ensureGovernanceSchema(sql);
     }),
   );

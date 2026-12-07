@@ -47,6 +47,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.codeAgentAcceptanceWrite]: "codeAgent",
   [WS_METHODS.codeAgentGovernanceRead]: "codeAgent",
   [WS_METHODS.codeAgentGovernanceWrite]: "codeAgent",
+  [WS_METHODS.codeAgentKnowledgeRead]: "codeAgent",
+  [WS_METHODS.codeAgentKnowledgeWrite]: "codeAgent",
   [WS_METHODS.codeAgentDeploymentRead]: "codeAgent",
   [WS_METHODS.codeAgentDeploymentWrite]: "codeAgent",
   [WS_METHODS.codeAgentDeliveryRead]: "codeAgent",

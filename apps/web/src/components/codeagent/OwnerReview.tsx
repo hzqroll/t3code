@@ -175,12 +175,14 @@ export function OwnerReview({
   dependencySupported = false,
   acceptanceSupported = false,
   developmentSupported = false,
+  knowledgeSupported = false,
 }: {
   env: EnvironmentId;
   stagesSupported: boolean;
   dependencySupported?: boolean;
   acceptanceSupported?: boolean;
   developmentSupported?: boolean;
+  knowledgeSupported?: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -268,6 +270,7 @@ export function OwnerReview({
             <DevelopmentWorkbench
               dependencySupported={dependencySupported}
               acceptanceSupported={acceptanceSupported}
+              knowledgeSupported={knowledgeSupported}
               env={env}
               writable={writable}
             />

@@ -77,6 +77,7 @@ export * from "./codeAgent.ts";
 export * from "./codeAgentDevelopment.ts";
 export * from "./codeAgentAcceptance.ts";
 export * from "./codeAgentGovernance.ts";
+export * from "./codeAgentKnowledge.ts";
 export * from "./codeAgentDelivery.ts";
 export * from "./codeAgentValidation.ts";
 export * from "./worktreeSetup.ts";

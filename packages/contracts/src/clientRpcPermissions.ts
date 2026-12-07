@@ -28,6 +28,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.codeAgentDevelopmentWrite]: AuthOrchestrationOperateScope,
   [WS_METHODS.codeAgentAcceptanceWrite]: AuthOrchestrationOperateScope,
   [WS_METHODS.codeAgentGovernanceWrite]: AuthOrchestrationOperateScope,
+  [WS_METHODS.codeAgentKnowledgeWrite]: AuthOrchestrationOperateScope,
   [WS_METHODS.codeAgentDeploymentWrite]: AuthOrchestrationOperateScope,
   [WS_METHODS.codeAgentDeliveryReconcile]: AuthOrchestrationOperateScope,
   [WS_METHODS.codeAgentValidationRun]: AuthOrchestrationOperateScope,
