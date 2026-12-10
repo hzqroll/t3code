@@ -1,4 +1,10 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  CodeAgentChatExcerptRef,
+  MessageId,
+  NonNegativeInt,
+  OrchestratorMcpFailure,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
 import { SEND_TO_USER_MAX_LENGTH, SEND_TO_USER_TOOL_NAME } from "@t3tools/shared/toolOutput";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
@@ -37,4 +43,25 @@ const SendToUserTool = Tool.make(SEND_TO_USER_TOOL_NAME, {
   // Claude Code defers MCP tools behind ToolSearch; Anthropic says to declare this from the first request.
   .annotate(Tool.Meta, { "anthropic/alwaysLoad": true });
 
-export const MessageToolkit = Toolkit.make(SendToUserTool);
+const CaptureKnowledgeTool = Tool.make("t3_capture_knowledge", {
+  description:
+    "When the user explicitly asks to keep a project rule from this conversation, select its exact words in a completed user or assistant message. The user chooses the destination project and confirms the share in the returned review control. An approval is required later to publish. Use messageId for an older message or if the same excerpt appears more than once.",
+  parameters: Schema.Struct({
+    excerpt: TrimmedNonEmptyString.check(Schema.isMaxLength(4000)),
+    messageId: Schema.optionalKey(MessageId),
+    start: Schema.optionalKey(NonNegativeInt),
+  }),
+  success: Schema.Struct({ knowledgeExcerpt: CodeAgentChatExcerptRef, message: Schema.String }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Select project knowledge from this message")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const MessageToolkit = Toolkit.make(SendToUserTool, CaptureKnowledgeTool);

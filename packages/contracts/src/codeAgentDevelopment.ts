@@ -173,6 +173,7 @@ const request = Schema.Struct({
   attempts: Schema.Array(attempt),
   outcomes: Schema.Array(
     Schema.Struct({
+      attemptId: Schema.optionalKey(id),
       routeVersion: PositiveInt,
       result: Schema.Union([
         Schema.Struct({ outcome: Schema.Literal("candidate"), candidate: CodeAgentCandidate }),

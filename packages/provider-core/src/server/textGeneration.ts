@@ -1,4 +1,5 @@
 import type {
+  CodeAgentCaptureAdvice,
   BranchNamingOptions,
   ChatAttachment,
   ModelSelection,
@@ -119,6 +120,12 @@ export interface TranscriptionPostProcessingResult {
 }
 
 export interface ProviderTextGeneration {
+  readonly generateKnowledgeAdvice?: (input: {
+    readonly cwd: string;
+    readonly prompt: string;
+    readonly modelSelection: ModelSelection;
+  }) => Effect.Effect<CodeAgentCaptureAdvice, TextGenerationError>;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

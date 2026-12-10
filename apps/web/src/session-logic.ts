@@ -1,3 +1,4 @@
+import type { CodeAgentChatExcerptRef } from "@t3tools/contracts";
 import type { ThreadStructure, ThreadStructureRuntime } from "@t3tools/client-runtime/state/shell";
 import { msg, plural, part } from "gt-react";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
@@ -27,6 +28,7 @@ import {
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
   sentMessageFromToolItem,
+  knowledgeExcerptFromToolItem,
 } from "@t3tools/shared/toolOutput";
 import {
   contextCompactionLabel,
@@ -133,6 +135,7 @@ export type TimelineEntry = (
   | {
       readonly id: string;
       readonly kind: "sent-message";
+      readonly knowledgeExcerpt?: CodeAgentChatExcerptRef;
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly text: string;
@@ -753,14 +756,19 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       item.type === "dynamic_tool" && item.status === "completed"
         ? sentMessageFromToolItem(item)
         : undefined;
-    if (sentMessage !== undefined) {
+    const knowledgeExcerpt =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? knowledgeExcerptFromToolItem(item)
+        : undefined;
+    if (sentMessage !== undefined || knowledgeExcerpt) {
       entries.push({
         id: item.id,
         kind: "sent-message",
         createdAt,
         historyOrdinal: item.ordinal,
         runId: item.runId,
-        text: sentMessage,
+        text: sentMessage ?? "",
+        ...(knowledgeExcerpt ? { knowledgeExcerpt } : {}),
         ...attemptMetadata,
       });
       continue;

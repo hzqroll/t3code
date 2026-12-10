@@ -74,7 +74,30 @@ import {
   CodeAgentGovernanceState,
 } from "./codeAgentGovernance.ts";
 import {
+  CodeAgentChatReceipt,
+  CodeAgentChatReceiptQuery,
+  CodeAgentChatCapture,
+  CodeAgentChatSelection,
+  CodeAgentChatSource,
+} from "./codeAgentChatCapture.ts";
+import {
+  CodeAgentCaptureAssistQuery,
+  CodeAgentCaptureAssistInput,
+  CodeAgentCaptureAssistResult,
+} from "./codeAgentCaptureAssist.ts";
+import {
+  CodeAgentPendingKnowledgePage,
+  CodeAgentPendingKnowledgeQuery,
+  CodeAgentCaptureCommand,
+  CodeAgentCaptureDraft,
+  CodeAgentCaptureVersion,
+  CodeAgentCaptureListQuery,
+  CodeAgentCapturePage,
+} from "./codeAgentCapture.ts";
+import {
   CodeAgentKnowledgeCommand,
+  CodeAgentKnowledgeProjects,
+  CodeAgentKnowledgePublished,
   CodeAgentKnowledgeQuery,
   CodeAgentKnowledgeState,
 } from "./codeAgentKnowledge.ts";
@@ -95,6 +118,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
   TurnItemId,
+  CommandId,
 } from "./baseSchemas.ts";
 import { SecretSourceCheckResult } from "./settingsSecretValue.ts";
 import { SecretReference } from "./secretReference.ts";
@@ -660,8 +684,23 @@ export const WS_METHODS = {
   codeAgentAcceptanceWrite: "codeAgent.acceptance.write",
   codeAgentGovernanceRead: "codeAgent.governance.read",
   codeAgentGovernanceWrite: "codeAgent.governance.write",
+  codeAgentChatReceipts: "codeAgent.capture.chat.receipts",
+  codeAgentChatSource: "codeAgent.capture.chat.source",
+  codeAgentChatShare: "codeAgent.capture.chat.share",
+  codeAgentChatExcerpt: "codeAgent.capture.chat.excerpt",
+  codeAgentCaptureAssistRead: "codeAgent.capture.assist.read",
+  codeAgentCaptureAssistRun: "codeAgent.capture.assist.run",
+  codeAgentCaptureList: "codeAgent.capture.list",
+  codeAgentCaptureGet: "codeAgent.capture.get",
+  codeAgentCaptureProposals: "codeAgent.capture.proposals",
+  codeAgentCaptureReceipt: "codeAgent.capture.receipt",
+  codeAgentCaptureWrite: "codeAgent.capture.write",
+  codeAgentCaptureVersion: "codeAgent.capture.version",
+  codeAgentCaptureAuthor: "codeAgent.capture.author",
   codeAgentKnowledgeRead: "codeAgent.knowledge.read",
   codeAgentKnowledgeWrite: "codeAgent.knowledge.write",
+  codeAgentKnowledgeProjects: "codeAgent.knowledge.projects",
+  codeAgentKnowledgePublished: "codeAgent.knowledge.published",
   codeAgentDeploymentRead: "codeAgent.deployment.read",
   codeAgentDeploymentWrite: "codeAgent.deployment.write",
   codeAgentDeliveryRead: "codeAgent.delivery.read",
@@ -894,6 +933,82 @@ const codeAgentReviewRpcs = [
     success: CodeAgentGovernanceState,
     error: codeAgentError,
   }),
+  Rpc.make(WS_METHODS.codeAgentChatReceipts, {
+    payload: CodeAgentChatReceiptQuery,
+    success: Schema.Array(CodeAgentChatReceipt),
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentChatSource, {
+    payload: CodeAgentChatSource,
+    success: CodeAgentChatSelection,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentChatShare, {
+    payload: CodeAgentChatCapture,
+    success: CodeAgentCaptureDraft,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentChatExcerpt, {
+    payload: Schema.Struct({ ...CodeAgentKnowledgeQuery.fields, draftId: TrimmedNonEmptyString }),
+    success: Schema.NullOr(Schema.String),
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentCaptureAssistRead, {
+    payload: CodeAgentCaptureAssistQuery,
+    success: Schema.Array(CodeAgentCaptureAssistResult),
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentCaptureAssistRun, {
+    payload: CodeAgentCaptureAssistInput,
+    success: CodeAgentCaptureAssistResult,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentCaptureList, {
+    payload: CodeAgentCaptureListQuery,
+    success: CodeAgentCapturePage,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentCaptureProposals, {
+    payload: CodeAgentPendingKnowledgeQuery,
+    success: CodeAgentPendingKnowledgePage,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentCaptureGet, {
+    payload: Schema.Struct({
+      ...CodeAgentKnowledgeQuery.fields,
+      draftId: CodeAgentCaptureDraft.fields.id,
+    }),
+    success: CodeAgentCaptureDraft,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentCaptureReceipt, {
+    payload: Schema.Struct({ ...CodeAgentKnowledgeQuery.fields, commandId: CommandId }),
+    success: Schema.NullOr(CodeAgentCaptureDraft),
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentCaptureWrite, {
+    payload: CodeAgentCaptureCommand,
+    success: CodeAgentCaptureDraft,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentCaptureVersion, {
+    payload: Schema.Struct({
+      ...CodeAgentKnowledgeQuery.fields,
+      proposalId: TrimmedNonEmptyString,
+    }),
+    success: Schema.NullOr(CodeAgentCaptureVersion),
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentCaptureAuthor, {
+    payload: Schema.Struct({
+      ...CodeAgentKnowledgeQuery.fields,
+      requestId: TrimmedNonEmptyString,
+      attemptId: TrimmedNonEmptyString,
+      suggestionIndex: NonNegativeInt,
+    }),
+    success: CodeAgentCaptureDraft,
+    error: codeAgentError,
+  }),
   Rpc.make(WS_METHODS.codeAgentKnowledgeRead, {
     payload: CodeAgentKnowledgeQuery,
     success: CodeAgentKnowledgeState,
@@ -902,6 +1017,16 @@ const codeAgentReviewRpcs = [
   Rpc.make(WS_METHODS.codeAgentKnowledgeWrite, {
     payload: CodeAgentKnowledgeCommand,
     success: CodeAgentKnowledgeState,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentKnowledgeProjects, {
+    payload: Schema.Struct({}),
+    success: CodeAgentKnowledgeProjects,
+    error: codeAgentError,
+  }),
+  Rpc.make(WS_METHODS.codeAgentKnowledgePublished, {
+    payload: CodeAgentKnowledgeQuery,
+    success: CodeAgentKnowledgePublished,
     error: codeAgentError,
   }),
   Rpc.make(WS_METHODS.codeAgentDeploymentRead, {

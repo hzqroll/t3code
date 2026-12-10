@@ -259,6 +259,7 @@ import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as CodeAgentReview from "./codeagent/Review.ts";
 import { Development as CodeAgentDevelopment } from "./codeagent/Development.ts";
 import { Deployment as CodeAgentDeployment } from "./codeagent/Deployment.ts";
+import { KnowledgeCaptureAssist } from "./codeagent/KnowledgeCaptureAssist.ts";
 import { FinalAcceptance } from "./codeagent/FinalAcceptance.ts";
 import { Governance } from "./codeagent/Governance.ts";
 import { Delivery } from "./codeagent/Delivery.ts";
@@ -1648,6 +1649,7 @@ export const layerWsRpc = (
       const stageWorkbench = yield* StageWorkbench;
       const development = yield* Effect.serviceOption(CodeAgentDevelopment);
       const caDeployment = yield* Effect.serviceOption(CodeAgentDeployment);
+      const caCaptureAssist = yield* Effect.serviceOption(KnowledgeCaptureAssist);
       const caFinalAcceptance = yield* Effect.serviceOption(FinalAcceptance);
       const caGovernance = yield* Effect.serviceOption(Governance);
       const caDelivery = yield* Effect.serviceOption(Delivery);
@@ -2565,6 +2567,58 @@ export const layerWsRpc = (
           Option.isSome(development)
             ? development.value.write(currentSession, input, workflows)
             : unavailableDevelopment,
+        [WS_METHODS.codeAgentChatReceipts]: (input) =>
+          Option.isSome(development)
+            ? development.value.chatReceipts(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentChatSource]: (input) =>
+          Option.isSome(development)
+            ? development.value.chatSource(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentChatShare]: (input) =>
+          Option.isSome(development)
+            ? development.value.chatShare(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentChatExcerpt]: (input) =>
+          Option.isSome(development)
+            ? development.value.chatExcerpt(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentCaptureList]: (input) =>
+          Option.isSome(development)
+            ? development.value.captureList(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentCaptureAssistRead]: (input) =>
+          Option.isSome(caCaptureAssist)
+            ? caCaptureAssist.value.read(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentCaptureAssistRun]: (input) =>
+          Option.isSome(caCaptureAssist)
+            ? caCaptureAssist.value.run(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentCaptureProposals]: (input) =>
+          Option.isSome(development)
+            ? development.value.captureProposals(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentCaptureGet]: (input) =>
+          Option.isSome(development)
+            ? development.value.captureGet(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentCaptureReceipt]: (input) =>
+          Option.isSome(development)
+            ? development.value.captureReceipt(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentCaptureWrite]: (input) =>
+          Option.isSome(development)
+            ? development.value.captureWrite(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentCaptureVersion]: (input) =>
+          Option.isSome(development)
+            ? development.value.captureVersion(input.projectId, input.proposalId)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentCaptureAuthor]: (input) =>
+          Option.isSome(development)
+            ? development.value.captureAuthor(currentSession, input)
+            : unavailableDevelopment,
         [WS_METHODS.codeAgentKnowledgeRead]: ({ projectId }) =>
           Option.isSome(development)
             ? development.value.readKnowledge(currentSession, projectId)
@@ -2572,6 +2626,14 @@ export const layerWsRpc = (
         [WS_METHODS.codeAgentKnowledgeWrite]: (input) =>
           Option.isSome(development)
             ? development.value.writeKnowledge(currentSession, input)
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentKnowledgeProjects]: () =>
+          Option.isSome(development)
+            ? development.value.knowledgeProjects()
+            : unavailableDevelopment,
+        [WS_METHODS.codeAgentKnowledgePublished]: ({ projectId }) =>
+          Option.isSome(development)
+            ? development.value.publishedKnowledge(projectId)
             : unavailableDevelopment,
         [WS_METHODS.codeAgentStartStage]: (input) =>
           stageWorkbench.start(currentSession, input, workflows),
@@ -4112,6 +4174,7 @@ export const layer = Layer.unwrap(
     const stageWorkbench = yield* StageWorkbench;
     const development = yield* Effect.serviceOption(CodeAgentDevelopment);
     const caDeployment = yield* Effect.serviceOption(CodeAgentDeployment);
+    const caCaptureAssist = yield* Effect.serviceOption(KnowledgeCaptureAssist);
     const caFinalAcceptance = yield* Effect.serviceOption(FinalAcceptance);
     const caGovernance = yield* Effect.serviceOption(Governance);
     const caDelivery = yield* Effect.serviceOption(Delivery);
@@ -4211,6 +4274,9 @@ export const layer = Layer.unwrap(
                     : Layer.empty,
                   Option.isSome(caDeployment)
                     ? Layer.succeed(CodeAgentDeployment, caDeployment.value)
+                    : Layer.empty,
+                  Option.isSome(caCaptureAssist)
+                    ? Layer.succeed(KnowledgeCaptureAssist, caCaptureAssist.value)
                     : Layer.empty,
                   Option.isSome(caFinalAcceptance)
                     ? Layer.succeed(FinalAcceptance, caFinalAcceptance.value)

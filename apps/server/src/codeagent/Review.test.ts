@@ -1,6 +1,11 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AuthOrchestrationOperateScope, AuthSessionId, CommandId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+  AuthSessionId,
+  CommandId,
+} from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -51,6 +56,9 @@ it.effect(
           );
         }
         yield* svc.claim(web, ticket.code);
+        const downgraded = { ...web, scopes: [AuthOrchestrationReadScope] };
+        assert.deepEqual(yield* svc.read(downgraded), { paired: false });
+        assert.equal((yield* svc.authorize(downgraded).pipe(Effect.flip)).reason, "owner-required");
         assert.equal(
           (yield* svc.claim(desktop, ticket.code).pipe(Effect.flip)).reason,
           "invalid-code",

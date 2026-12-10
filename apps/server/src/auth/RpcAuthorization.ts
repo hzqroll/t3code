@@ -76,7 +76,18 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.codeAgentDependencyPreview]: AuthOrchestrationReadScope,
   [WS_METHODS.codeAgentAcceptanceRead]: AuthOrchestrationReadScope,
   [WS_METHODS.codeAgentGovernanceRead]: AuthOrchestrationReadScope,
+  [WS_METHODS.codeAgentChatReceipts]: AuthOrchestrationReadScope,
+  [WS_METHODS.codeAgentChatSource]: AuthOrchestrationReadScope,
+  [WS_METHODS.codeAgentChatExcerpt]: AuthOrchestrationReadScope,
+  [WS_METHODS.codeAgentCaptureAssistRead]: AuthOrchestrationReadScope,
+  [WS_METHODS.codeAgentCaptureList]: AuthOrchestrationReadScope,
+  [WS_METHODS.codeAgentCaptureGet]: AuthOrchestrationReadScope,
+  [WS_METHODS.codeAgentCaptureProposals]: AuthOrchestrationReadScope,
+  [WS_METHODS.codeAgentCaptureReceipt]: AuthOrchestrationReadScope,
+  [WS_METHODS.codeAgentCaptureVersion]: AuthOrchestrationReadScope,
   [WS_METHODS.codeAgentKnowledgeRead]: AuthOrchestrationReadScope,
+  [WS_METHODS.codeAgentKnowledgeProjects]: AuthOrchestrationReadScope,
+  [WS_METHODS.codeAgentKnowledgePublished]: AuthOrchestrationReadScope,
   [WS_METHODS.codeAgentDeploymentRead]: AuthOrchestrationReadScope,
   [WS_METHODS.codeAgentDeliveryRead]: AuthOrchestrationReadScope,
   [WS_METHODS.codeAgentValidationList]: AuthOrchestrationReadScope,
@@ -342,6 +353,13 @@ const requiredScopesForRpcCall = (
 ): ReadonlyArray<AuthEnvironmentScope> => {
   if (method === WS_METHODS.serverRetryResourceTelemetry) {
     return [AuthEnvironmentMaintainScope, AuthDiagnosticsReadScope];
+  }
+  if (
+    method === WS_METHODS.codeAgentCaptureVersion ||
+    method === WS_METHODS.codeAgentKnowledgeProjects ||
+    method === WS_METHODS.codeAgentKnowledgePublished
+  ) {
+    return [AuthOrchestrationReadScope, AuthFilesystemReadScope];
   }
   if (method === WS_METHODS.assetsCreateUrl) {
     const { resource } = decodeAssetCreateUrlInput(payload);

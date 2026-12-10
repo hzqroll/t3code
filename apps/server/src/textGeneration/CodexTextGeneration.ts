@@ -69,6 +69,7 @@ const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknow
 type CodexTextGenerationSnapshot = Pick<ServerProvider, "models" | "version" | "installedVersion">;
 // Codex's own snake_case feature names; Codex special-cases an ephemeral "thread_title".
 const CODEX_THREAD_SOURCE = {
+  generateKnowledgeAdvice: "knowledge_advice",
   generateThreadTitle: "thread_title",
   generateCommitMessage: "commit_message",
   generatePrContent: "pr_content",
@@ -229,7 +230,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           reason: "exit",
           exitCode,
         });
-        return [];
+        return null;
       }
       const servers = yield* decodeCodexMcpServers(stdout).pipe(
         Effect.tapError(() =>
@@ -247,11 +248,11 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         onNone: () =>
           Effect.logWarning("codex mcp list failed; text generation keeps its MCP servers", {
             reason: "timeout",
-          }).pipe(Effect.as<ReadonlyArray<string>>([])),
+          }).pipe(Effect.as(null)),
         onSome: (names) => Effect.succeed(names),
       }),
     ),
-    Effect.orElseSucceed((): ReadonlyArray<string> => []),
+    Effect.orElseSucceed(() => null),
   );
 
   const runCodexJson = Effect.fn("runCodexJson")(function* <S extends Schema.Top>({
@@ -328,12 +329,21 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
             }
           : {}),
       };
-      const enabledMcpServers = yield* listEnabledMcpServers({
+      const discovered = yield* listEnabledMcpServers({
         binary,
         cwd,
         env,
         launchArgs: codexMcpListLaunchArgs(launchArgs),
       });
+      if (
+        operation === "generateKnowledgeAdvice" &&
+        (discovered === null || (listed.length && matchedModel !== requestedModel))
+      )
+        return yield* new TextGenerationError({
+          operation,
+          detail: "The configured model or its tool isolation could not be verified.",
+        });
+      const enabledMcpServers = discovered ?? [];
       const mcpServersOff = codexMcpServersOff(enabledMcpServers);
       const execLaunchArgs = codexExecLaunchArgs(launchArgs);
       // A launch-arg mcp_servers={...} table replaces ours and can re-enable dotted names.
@@ -353,8 +363,28 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           "--ephemeral",
           ...codexThreadSourceArgs(snapshot, operation),
           "--skip-git-repo-check",
-          "-s",
-          "read-only",
+          ...(operation === "generateKnowledgeAdvice"
+            ? [
+                "-c",
+                'default_permissions="knowledge-advice"',
+                "-c",
+                'permissions.knowledge-advice.filesystem={ ":minimal" = "read" }',
+                "-c",
+                "permissions.knowledge-advice.network.enabled=false",
+                "-c",
+                "features.shell_tool=false",
+                "-c",
+                "features.multi_agent=false",
+                "-c",
+                "features.js_repl=false",
+                "-c",
+                "project_doc_max_bytes=0",
+                "-c",
+                "project_root_markers=[]",
+                "-c",
+                'web_search="disabled"',
+              ]
+            : ["-s", "read-only"]),
           "--model",
           model,
           "--config",
@@ -464,5 +494,5 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     }).pipe(Effect.ensuring(cleanup));
   });
 
-  return TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson);
+  return TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson, true);
 });

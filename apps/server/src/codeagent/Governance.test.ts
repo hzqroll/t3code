@@ -39,6 +39,8 @@ import {
   selectedGovernanceCases,
 } from "./GovernanceBaseline.ts";
 import * as Review from "./Review.ts";
+import { configureKnowledgeVault, syncKnowledgeVault } from "./KnowledgeVault.ts";
+import { getCaptureDraft } from "./KnowledgeCapture.ts";
 import * as Site from "./StaticCandidateSite.ts";
 
 const encodeProfile = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -196,7 +198,7 @@ it.live(
           result = yield* send({
             action: "revise-document",
             stage,
-            body: "Confirmed " + stage,
+            body: "Confirmed " + stage + "。验\n。\n  归档  \n  归档  \n结束",
             expectedRevision: 1,
           });
           doc = result.documents.find((d) => d.stage === stage)!;
@@ -204,16 +206,84 @@ it.live(
             yield* deny({ action: "decide-document", ...ref, decision: "approve", note: "" }),
           ).toMatch(/changed/);
           ref = { stage, revision: doc.revision, bodyHash: doc.bodyHash };
+          const excerpt = { start: 0, end: doc.body.length };
+          expect(yield* deny({ action: "capture-document", ...ref, excerpt })).toMatch(
+            /approved document/,
+          );
+          expect(
+            yield* deny({
+              action: "decide-document",
+              ...ref,
+              decision: "approve",
+              note: "",
+              reusableConclusion: { start: 0, end: 500 },
+            }),
+          ).toMatch(/characters/);
           result = yield* send({
             action: "decide-document",
             ...ref,
             decision: "approve",
             note: "Approved scope",
+            ...(stage === "requirement" ? { reusableConclusion: excerpt } : {}),
           });
+          const approvedDoc = result.documents.find((d) => d.stage === stage)!;
+          expect(approvedDoc.captureDraftIds ?? []).toHaveLength(stage === "requirement" ? 1 : 0);
+          result = yield* send({ action: "capture-document", ...ref, excerpt });
+          const firstId = result.documents.find((d) => d.stage === stage)!.captureDraftIds![0]!;
+          result = yield* send({ action: "capture-document", ...ref, excerpt });
+          expect(result.documents.find((d) => d.stage === stage)!.captureDraftIds).toEqual([
+            firstId,
+          ]);
+          const captured = yield* getCaptureDraft(db, "project", firstId);
+          expect(captured.content.body).toBe(doc.body);
+          expect(captured.status).toBe("incomplete");
+          expect(captured.release).toBeNull();
           expect(result.documents.filter((d) => d.stage === stage).map((d) => d.decision)).toEqual([
             "approve",
             "return",
           ]);
+          const punctuation = doc.body.indexOf("。");
+          expect(
+            yield* deny({
+              action: "capture-document",
+              ...ref,
+              excerpt: { start: punctuation, end: punctuation + 1 },
+            }),
+          ).toMatch(/letter, number, or symbol/);
+          result = yield* send({
+            action: "capture-document",
+            ...ref,
+            excerpt: { start: punctuation + 1, end: punctuation + 2 },
+          });
+          expect(result.documents.find((d) => d.stage === stage)!.captureDraftIds).toHaveLength(2);
+          if (stage === "design") {
+            const first = doc.body.indexOf("归档"),
+              second = doc.body.lastIndexOf("归档");
+            const select = (start: number, end: number) =>
+              send({ action: "capture-document", ...ref, excerpt: { start, end } });
+            const ids = (state: typeof result) =>
+              state.documents.find((d) => d.stage === stage)!.captureDraftIds!;
+            const padded = ids(yield* select(first - 2, first + 4));
+            expect(ids(yield* select(first, first + 2))).toEqual(padded);
+            const repeated = ids(yield* select(second, second + 2));
+            expect(repeated).toHaveLength(padded.length + 1);
+            const legacyId = repeated.find((id) => !padded.includes(id))!;
+            yield* db`UPDATE knowledge_capture_draft SET source_key='legacy-padded-range',
+              private_locator=json_set(private_locator,'$.start',${second - 2},'$.end',${second + 4}) WHERE id=${legacyId}`;
+            const before = yield* getCaptureDraft(db, "project", legacyId);
+            expect(ids(yield* select(second - 1, second + 3))).toEqual(repeated);
+            expect((yield* getCaptureDraft(db, "project", legacyId)).reviewedHash).toBe(
+              before.reviewedHash,
+            );
+            const multi = ids(yield* select(doc.body.indexOf("\n。") + 1, first + 2));
+            const excerptDraft = yield* getCaptureDraft(
+              db,
+              "project",
+              multi.find((id) => !repeated.includes(id))!,
+            );
+            expect(excerptDraft.content.title).toBe("归档");
+            expect(excerptDraft.content.body).toBe("。\n  归档");
+          }
           events.push(stage + " v2 approved after v1 returned");
         }
         expect(yield* approvedFullBrief(db, requestId, 1)).toContain("Confirmed design");
@@ -805,7 +875,7 @@ it.effect(
           expectedGeneration: 1,
           note: "Earlier baseline",
         });
-        yield* db`INSERT INTO knowledge_vault_project(project_id,canonical_scope) VALUES('matched','original') ON CONFLICT(project_id) DO UPDATE SET canonical_scope=excluded.canonical_scope`;
+        yield* db`INSERT INTO knowledge_vault_project(project_id,canonical_scope,imported_project) VALUES('matched','original','original') ON CONFLICT(project_id) DO UPDATE SET canonical_scope=excluded.canonical_scope,imported_project=excluded.imported_project`;
         const first = yield* publish("original", "confirmation", "Original confirmation", 0);
         const policy = JSON.stringify({
           kind: "policy",
@@ -842,6 +912,73 @@ it.effect(
           "Original confirmation",
         );
         expect(restored.snapshot.find((entry) => entry.proposalId === earlier)?.generation).toBe(2);
+        const fs = yield* FileSystem.FileSystem;
+        const paths = yield* Path.Path;
+        const vcs = yield* Vcs.VcsProcess;
+        const repo = paths.join(yield* fs.realPath(scratch), "repo");
+        yield* fs.makeDirectory(repo);
+        const git = (...args: string[]) =>
+          vcs.run({ command: "git", args, cwd: repo, operation: "test.git" });
+        const remote = "https://example.test/knowledge/rebinding";
+        yield* git("init", "-b", "main");
+        yield* git(
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.test",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "--allow-empty",
+          "-m",
+          "Fixture",
+        );
+        yield* git("remote", "add", "origin", remote);
+        yield* db`INSERT INTO development_repository VALUES('verified','original',1,'Repo',${repo},'main')`;
+        const originalLibrary = yield* syncKnowledgeVault(db, "original");
+        const originalCard = originalLibrary.available.find((card) => card.key === "confirmation")!;
+        expect(
+          yield* fs.readFileString(paths.join(originalLibrary.rootPath!, originalCard.path!)),
+        ).toContain("Original confirmation");
+        const otherRoot = paths.join(scratch, "other-vault");
+        const folder = paths.join(otherRoot, "项目知识", "Other");
+        yield* fs.makeDirectory(folder, { recursive: true });
+        yield* fs.writeFileString(
+          paths.join(folder, "项目说明.md"),
+          "---\ncodeagent-project: different-library\nname: Other\nrepositories:\n  - remote: " +
+            remote +
+            "\n---\n# Other\n",
+        );
+        const other = yield* configureKnowledgeVault(
+          db,
+          { projectId: "original", path: otherRoot },
+          "owner",
+        );
+        expect(other.available).toEqual([]);
+        expect(
+          (yield* publish("original", "confirmation", "Other library guidance", 0).pipe(
+            Effect.flip,
+          )).message,
+        ).toContain("Choose a new identifier");
+        expect((yield* read("original")).proposals.some(({ id }) => id === first)).toBe(false);
+        expect((yield* read("matched")).proposals.find(({ id }) => id === first)?.version).toBe(1);
+        expect(
+          yield* send("original", {
+            action: "restore-asset",
+            scope: "project",
+            key: "confirmation",
+            proposalId: first,
+            version: 1,
+            expectedVersion: 3,
+            note: "Wrong library",
+          }).pipe(Effect.flip),
+        ).toMatchObject({ reason: "stale-revision" });
+        const returned = yield* configureKnowledgeVault(
+          db,
+          { projectId: "original", path: originalLibrary.rootPath },
+          "owner",
+        );
+        expect(returned.available.find((card) => card.key === "confirmation")?.version).toBe(3);
       }).pipe(Effect.provide(business));
     }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
 );

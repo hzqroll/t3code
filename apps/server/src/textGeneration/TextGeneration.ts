@@ -42,6 +42,7 @@ export class TextGeneration extends Context.Service<TextGeneration, ProviderText
 ) {}
 
 type TextGenerationOp =
+  | "generateKnowledgeAdvice"
   | "generateCommitMessage"
   | "generatePrContent"
   | "generateBranchName"
@@ -93,7 +94,7 @@ export const make = Effect.gen(function* () {
       textGenerator !== undefined && operation === "generateReviewGuide";
     if (textGenerator !== undefined && !textGeneratorCannotRun) {
       return yield* invoke(
-        TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
+        TextGenerationOperations.fromRunner("TextGenerator", textGenerator, true),
         selection,
       );
     }
@@ -115,6 +116,15 @@ export const make = Effect.gen(function* () {
             ?.supportsTextGeneration === false ||
           (selected.status === "error" &&
             (!selected.installed || selected.auth.status === "unauthenticated"))));
+    if (
+      operation === "generateKnowledgeAdvice" &&
+      (unusable || exhaustedUsageWindow(selected, now, selection.model))
+    ) {
+      return yield* new TextGenerationError({
+        operation,
+        detail: "The selected text model is currently unavailable.",
+      });
+    }
     if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(
@@ -174,6 +184,22 @@ export const make = Effect.gen(function* () {
     );
   });
   return TextGeneration.of({
+    generateKnowledgeAdvice: Effect.fn("TextGeneration.generateKnowledgeAdvice")(function (input) {
+      return generate(
+        "generateKnowledgeAdvice",
+        input.modelSelection,
+        null,
+        (service, modelSelection) =>
+          service.generateKnowledgeAdvice
+            ? service.generateKnowledgeAdvice({ ...input, modelSelection })
+            : Effect.fail(
+                new TextGenerationError({
+                  operation: "generateKnowledgeAdvice",
+                  detail: "This provider does not support tool-free knowledge review.",
+                }),
+              ),
+      );
+    }),
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",

@@ -8,6 +8,14 @@ import {
   CodeAgentRouteReviewResult,
   CodeAgentKnowledgeCitation,
   type CodeAgentKnowledgeCommand,
+  type CodeAgentCaptureCommand,
+  type CodeAgentCaptureListQuery,
+  type CodeAgentPendingKnowledgeQuery,
+  type CodeAgentChatCapture,
+  type CodeAgentChatSource,
+  type CodeAgentChatReceiptQuery,
+  AuthOrchestrationOperateScope,
+  AuthFilesystemReadScope,
   type CodeAgentDependencyPreviewInput,
   CodeAgentRequestError,
   CommandId,
@@ -40,6 +48,8 @@ import {
   readKnowledgeContext,
   recordKnowledgeCitations,
 } from "./KnowledgeContext.ts";
+import * as ChatCapture from "./KnowledgeChat.ts";
+import * as Capture from "./KnowledgeCapture.ts";
 import * as Vault from "./KnowledgeVault.ts";
 import { DEVELOPMENT_AUTHOR_PREFIX, DEVELOPMENT_THREAD_PREFIX } from "./roleIsolation.ts";
 
@@ -98,6 +108,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService;
   const random = yield* SecureRandom.SecureRandom;
   const newId = random.randomBytes(16).pipe(Effect.map(Hex.encode));
+  const allProjects = db<Project>`SELECT id,name FROM development_project ORDER BY rowid`;
   const allRepos = db<Repo>`SELECT id, project_id AS projectId, name, version, folder, base_branch AS baseBranch FROM development_repository`;
   const allRequests = db<Request>`SELECT id,project_id AS projectId,requirement FROM development_request`;
   const allRoutes = db<
@@ -152,6 +163,18 @@ const make = Effect.gen(function* () {
     yield* review.authorize(session);
     return (yield* dependencyScope(input, input.expectedVersion)).preview;
   }, guard);
+  const knowledgeProjects = Effect.fn("CodeAgentDevelopment.knowledgeProjects")(
+    () => allProjects,
+    guard,
+  );
+  const publishedKnowledge = Effect.fn("CodeAgentDevelopment.publishedKnowledge")(function* (
+    projectId: string,
+  ) {
+    const { rootPath, status, available } = yield* db.withTransaction(
+      Vault.getKnowledgeVault(db, projectId),
+    );
+    return { rootPath, status, available };
+  }, guard);
   const readKnowledge = Effect.fn("CodeAgentDevelopment.readKnowledge")(
     function* (session: AuthenticatedSession, projectId: string) {
       yield* review.authorize(session);
@@ -202,6 +225,168 @@ const make = Effect.gen(function* () {
     guard,
   );
 
+  const captureList = Effect.fn("Development.captureList")(function* (
+    session: AuthenticatedSession,
+    input: CodeAgentCaptureListQuery,
+  ) {
+    yield* review.authorize(session);
+    return yield* Capture.listCaptureDrafts(db, input);
+  }, guard);
+  const captureProposals = Effect.fn("Development.captureProposals")(function* (
+    session: AuthenticatedSession,
+    input: CodeAgentPendingKnowledgeQuery,
+  ) {
+    yield* review.authorize(session);
+    return yield* Capture.listPendingKnowledgeProposals(db, input);
+  }, guard);
+  const captureGet = Effect.fn("Development.captureGet")(function* (
+    session: AuthenticatedSession,
+    input: { projectId: string; draftId: string },
+  ) {
+    yield* review.authorize(session);
+    return yield* Capture.getCaptureDraft(db, input.projectId, input.draftId);
+  }, guard);
+  const captureReceipt = Effect.fn("Development.captureReceipt")(function* (
+    session: AuthenticatedSession,
+    input: { projectId: string; commandId: CommandId },
+  ) {
+    yield* review.authorize(session);
+    return yield* Capture.readCaptureCommand(
+      db,
+      input.projectId,
+      session.sessionId,
+      input.commandId,
+    );
+  }, guard);
+  const captureWrite = Effect.fn("Development.captureWrite")(
+    function* (session: AuthenticatedSession, command: CodeAgentCaptureCommand) {
+      yield* review.authorize(session);
+      yield* requireProject(command.projectId);
+      return yield* Capture.writeCaptureDraft(
+        db,
+        command.projectId,
+        session.sessionId,
+        command,
+        (draft) =>
+          draft.source.kind === "chat"
+            ? ChatCapture.validateChatOrigin(db, host, command.projectId, command.draftId)
+            : Effect.void,
+      );
+    },
+    knowledgeAccess.withPermit,
+    guard,
+  );
+  const chatReceipts = Effect.fn("Development.chatReceipts")(function* (
+    session: AuthenticatedSession,
+    input: CodeAgentChatReceiptQuery,
+  ) {
+    const canReadPublished = session.scopes.includes(AuthFilesystemReadScope);
+    const canReadDrafts =
+      session.scopes.includes(AuthOrchestrationOperateScope) &&
+      (yield* review.authorize(session).pipe(
+        Effect.as(true),
+        Effect.catchIf(
+          (e) => e.reason === "owner-required",
+          () => Effect.succeed(false),
+        ),
+      ));
+    if (!canReadDrafts && !canReadPublished) return [];
+    return yield* ChatCapture.readChatReceipts(db, host, input, {
+      drafts: canReadDrafts,
+      published: canReadPublished,
+    });
+  }, guard);
+  const chatSource = Effect.fn("Development.chatSource")(function* (
+    session: AuthenticatedSession,
+    input: CodeAgentChatSource,
+  ) {
+    yield* review.authorize(session);
+    return yield* ChatCapture.selectChatSource(db, host, input);
+  }, guard);
+  const chatShare = Effect.fn("Development.chatShare")(function* (
+    session: AuthenticatedSession,
+    input: CodeAgentChatCapture,
+  ) {
+    yield* review.authorize(session);
+    yield* requireProject(input.projectId);
+    return yield* ChatCapture.captureChatSelection(db, host, session.sessionId, input);
+  }, guard);
+  const chatExcerpt = Effect.fn("Development.chatExcerpt")(function* (
+    session: AuthenticatedSession,
+    input: { projectId: string; draftId: string },
+  ) {
+    yield* review.authorize(session);
+    return yield* ChatCapture.readOwnChatExcerpt(
+      db,
+      host,
+      session.sessionId,
+      input.projectId,
+      input.draftId,
+    );
+  }, guard);
+  const captureVersion = Effect.fn("Development.captureVersion")(function* (
+    projectId: string,
+    proposalId: string,
+  ) {
+    yield* requireProject(projectId);
+    return yield* Capture.readCaptureVersion(db, projectId, proposalId);
+  }, guard);
+  const captureSuggestion = Effect.fn("Development.captureSuggestion")(function* (
+    projectId: string,
+    attempt: Attempt,
+    candidate: CodeAgentCandidate,
+    index: number,
+  ) {
+    const suggestion = candidate.knowledgeSuggestions?.[index];
+    if (!suggestion) return yield* failed("This candidate has no such knowledge suggestion.");
+    const description = `Candidate ${candidate.sha} · suggestion ${index + 1}`;
+    return yield* Capture.upsertCaptureDraft(
+      db,
+      projectId,
+      {
+        kind: "author",
+        key: yield* toJson([
+          attempt.requestId,
+          attempt.routeVersion,
+          candidate.repositoryId,
+          candidate.sha,
+          index,
+        ]),
+        summary: description,
+        requestId: attempt.requestId,
+        attemptId: attempt.id,
+        suggestionIndex: index,
+        commit: candidate.sha,
+      },
+      {
+        ...suggestion.capture,
+        title: suggestion.body.split("\n")[0]!.slice(0, 100),
+        body: suggestion.body,
+        source: description,
+      },
+    );
+  });
+  const captureAuthor = Effect.fn("Development.captureAuthor")(function* (
+    session: AuthenticatedSession,
+    input: { projectId: string; requestId: string; attemptId: string; suggestionIndex: number },
+  ) {
+    yield* review.authorize(session);
+    const req = yield* request(input.requestId);
+    const attempt = yield* getAttempt(input.attemptId);
+    if (
+      req.projectId !== input.projectId ||
+      attempt.requestId !== req.id ||
+      attempt.kind !== "author" ||
+      !attempt.result
+    )
+      return yield* failed("This candidate is unavailable in this project.");
+    const outcome = yield* fromJson(AuthorOutcome)(attempt.result);
+    if (outcome.outcome !== "candidate")
+      return yield* failed("This attempt has no committed candidate.");
+    return yield* db.withTransaction(
+      captureSuggestion(req.projectId, attempt, outcome.candidate, input.suggestionIndex),
+    );
+  }, guard);
   const knowledgeReceipt = Effect.fn("Development.knowledgeReceipt")(function* (
     id: string,
     threadId: string | null,
@@ -230,7 +415,7 @@ const make = Effect.gen(function* () {
     const [projectRows, repos, requests, routes, attempts, reviews, dependencyRows] =
       yield* db.withTransaction(
         Effect.all([
-          db<Project>`SELECT id,name FROM development_project ORDER BY rowid`,
+          allProjects,
           allRepos,
           allRequests,
           allRoutes,
@@ -355,6 +540,7 @@ const make = Effect.gen(function* () {
                         fromJson(AuthorOutcome)(task.result).pipe(
                           Effect.map((value) => ({
                             routeVersion: task.routeVersion,
+                            attemptId: task.id,
                             result: value,
                           })),
                         ),
@@ -844,15 +1030,36 @@ const make = Effect.gen(function* () {
           });
     yield* db.withTransaction(
       Effect.gen(function* () {
+        const applied =
+          yield* db`UPDATE development_attempt SET result=${yield* toJson(result)} WHERE id=${id} AND result IS NULL RETURNING id`;
+        if (applied.length === 0) return;
         if (value.outcome === "candidate")
           yield* recordKnowledgeCitations(db, id, value.knowledgeCitations);
-        yield* db`UPDATE development_attempt SET result=${yield* toJson(result)} WHERE id=${id} AND result IS NULL`;
+        if (result.outcome === "candidate" && result.candidate.knowledgeSuggestions?.length) {
+          const req = yield* request(a.requestId);
+          for (const index of result.candidate.knowledgeSuggestions.keys()) {
+            yield* captureSuggestion(req.projectId, a, result.candidate, index);
+          }
+        }
       }),
     );
   });
   return {
     read,
     write,
+    knowledgeProjects,
+    publishedKnowledge,
+    captureList,
+    captureGet,
+    captureProposals,
+    captureReceipt,
+    captureWrite,
+    captureVersion,
+    captureAuthor,
+    chatReceipts,
+    chatSource,
+    chatShare,
+    chatExcerpt,
     readKnowledge,
     writeKnowledge,
     previewDependency,

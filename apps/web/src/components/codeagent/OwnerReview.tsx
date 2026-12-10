@@ -1,9 +1,15 @@
 import { RoleTasks } from "./RoleTasks";
 import { DevelopmentWorkbench } from "./DevelopmentWorkbench";
+import { KnowledgeBrowser } from "./KnowledgeWorkbench";
 import { useAtomValue } from "@effect/atom-react";
 import { randomUUID } from "~/lib/utils";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
-import { CommandId, type EnvironmentId, type CodeAgentRevision } from "@t3tools/contracts";
+import {
+  AuthFilesystemReadScope,
+  CommandId,
+  type EnvironmentId,
+  type CodeAgentRevision,
+} from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { useRef, useState } from "react";
 
@@ -17,6 +23,7 @@ import {
   codeAgentUnpair,
 } from "../../state/codeAgent";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -175,14 +182,18 @@ export function OwnerReview({
   dependencySupported = false,
   acceptanceSupported = false,
   developmentSupported = false,
+  captureSupported = false,
   knowledgeSupported = false,
+  knowledgeBrowseSupported = false,
 }: {
   env: EnvironmentId;
   stagesSupported: boolean;
   dependencySupported?: boolean;
   acceptanceSupported?: boolean;
   developmentSupported?: boolean;
+  captureSupported?: boolean;
   knowledgeSupported?: boolean;
+  knowledgeBrowseSupported?: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -191,6 +202,10 @@ export function OwnerReview({
   const invite = useAtomCommand(codeAgentInvite);
   const unpair = useAtomCommand(codeAgentUnpair);
   const writable = useAtomValue(codeAgentDecide.permissionAtom(env));
+  const canReadFiles = useEnvironmentScope(
+    knowledgeBrowseSupported ? env : null,
+    AuthFilesystemReadScope,
+  );
   const [code, setCode] = useState("");
   const [invitation, setInvitation] = useState<{ code: string; expiresAt: number } | null>(null);
   const invitationExpired = useDeadlinePassed(invitation?.expiresAt ?? null);
@@ -214,7 +229,7 @@ export function OwnerReview({
       .finally(() => setPending(false));
   };
   const model = query.isSuccess ? query.data : null;
-  return (
+  const ownerReview = (
     <section className="mt-8 space-y-4 border-t pt-6" aria-label={gt`Owner review`}>
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-lg font-semibold">
@@ -270,6 +285,7 @@ export function OwnerReview({
             <DevelopmentWorkbench
               dependencySupported={dependencySupported}
               acceptanceSupported={acceptanceSupported}
+              captureSupported={captureSupported}
               knowledgeSupported={knowledgeSupported}
               env={env}
               writable={writable}
@@ -342,5 +358,15 @@ export function OwnerReview({
         </p>
       )}
     </section>
+  );
+  return (
+    <>
+      {knowledgeBrowseSupported && canReadFiles && model?.paired === false && (
+        <div className="mt-6">
+          <KnowledgeBrowser env={env} />
+        </div>
+      )}
+      {ownerReview}
+    </>
   );
 }

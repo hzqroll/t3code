@@ -87,6 +87,26 @@ it.live(
             await NodeFSP.mkdir(path.dirname(target), { recursive: true });
             await NodeFSP.writeFile(target, value);
           });
+        const template = yield* filesystem.readFileString(path.join(root, "维护/知识卡模板.md"));
+        yield* write("通用知识/template.md", template.replace("scope: project", "scope: global"));
+        yield* write(
+          "通用知识/short-commit.md",
+          card("global", "sample", "verification-recovery", "Check the receipt").replace(
+            "scope: global",
+            "scope: global\nrequiredCommit: abc1234",
+          ),
+        );
+        const skipped = yield* Vault.syncKnowledgeVault(db, "local");
+        expect(skipped.status).toBe("ready");
+        expect(skipped.revisions).toHaveLength(0);
+        expect(skipped.detail).toContain(
+          "通用知识/template.md: Replace the template value in codeagent-id",
+        );
+        expect(skipped.detail).toContain(
+          "通用知识/short-commit.md: Use a full 40- or 64-character",
+        );
+        yield* filesystem.remove(path.join(root, "通用知识/template.md"));
+        yield* filesystem.remove(path.join(root, "通用知识/short-commit.md"));
         for (const [id, name] of [
           ["old", "Old"],
           ["alternative", "Alternative"],
@@ -380,6 +400,38 @@ it.live(
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.live("upgrades a legacy vault and resolves the default from an existing repository", () =>
+  Effect.gen(function* () {
+    const filesystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const scratch = yield* filesystem.realPath(yield* filesystem.makeTempDirectoryScoped());
+    const repo = path.join(scratch, "repo");
+    const stateFolder = path.join(scratch, "state");
+    yield* createRepository(repo, "https://github.com/example/repo");
+
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const db = yield* Database.Database;
+        yield* db`ALTER TABLE knowledge_vault_project DROP COLUMN initialized_identity`;
+        yield* db`ALTER TABLE knowledge_vault_project DROP COLUMN binding_confirmed`;
+        yield* db`ALTER TABLE knowledge_vault_repository DROP COLUMN version`;
+        yield* db`INSERT INTO development_project VALUES('p','Project')`;
+        yield* db`INSERT INTO development_repository VALUES('r','p',2,'Repo',${repo},'main')`;
+        yield* db`INSERT INTO knowledge_vault_repository VALUES('r',${repo},NULL)`;
+      }).pipe(Effect.provide(Database.layerAt(stateFolder))),
+    );
+
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const db = yield* Database.Database;
+        const state = yield* Vault.syncKnowledgeVault(db, "p");
+        expect(state.rootPath).toBe(path.join(repo, "工程知识库"));
+        expect(state.status).toBe("ready");
+      }).pipe(Effect.provide(Database.layerAt(stateFolder))),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.live(
   "fixes the default after the first valid checkout and retries an offline release after restarting",
   () =>
@@ -498,7 +550,7 @@ it.live("migrates route-linked governance evidence before accepting route-free k
             version INTEGER, status TEXT NOT NULL, proposed_by TEXT NOT NULL, decided_by TEXT,
             request_id TEXT NOT NULL REFERENCES development_request, UNIQUE(project_scope,asset_key,version)
           );
-          INSERT INTO prior_asset SELECT * FROM governance_asset;
+          INSERT INTO prior_asset SELECT id,project_scope,asset_key,base_version,content,content_hash,required_commit,decision,note,version,status,proposed_by,decided_by,request_id FROM governance_asset;
           DROP TABLE governance_asset;
           ALTER TABLE prior_asset RENAME TO governance_asset;`);
       } finally {

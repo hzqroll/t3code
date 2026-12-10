@@ -3,6 +3,7 @@ import * as Schedule from "effect/Schedule";
 import { syncKnowledgeVaults } from "./KnowledgeVault.ts";
 import * as PullRequestProviderRegistry from "../pullRequest/PullRequestProviderRegistry.ts";
 import * as Deployment from "./Deployment.ts";
+import * as CaptureAssist from "./KnowledgeCaptureAssist.ts";
 import * as FinalAcceptance from "./FinalAcceptance.ts";
 import * as Governance from "./Governance.ts";
 import * as Delivery from "./Delivery.ts";
@@ -63,6 +64,10 @@ const deployment = Deployment.layer.pipe(
 );
 const finalAcceptance = FinalAcceptance.layer.pipe(
   Layer.provide(Layer.mergeAll(validation, Review.layer, deployment)),
+  Layer.provide(Database.layer),
+);
+export const captureAssist = CaptureAssist.layer.pipe(
+  Layer.provide(Review.layer),
   Layer.provide(Database.layer),
 );
 export const acceptance = Layer.mergeAll(

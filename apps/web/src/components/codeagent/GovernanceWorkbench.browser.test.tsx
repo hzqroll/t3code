@@ -312,3 +312,46 @@ it("locates a pinned historical version by exact reference and proposes a classi
     .element(form.getByRole("textbox", { name: "Stable asset key" }))
     .toHaveValue("other-draft");
 });
+
+it("opens the original pending proposal and uses its existing decision command", async () => {
+  const send = vi.fn();
+  const proposal = {
+    id: "old-proposal",
+    scope: "project",
+    key: "legacy-rule",
+    baseVersion: 0,
+    content: { kind: "knowledge", body: "Original proposal body", source: "original document" },
+    contentHash: hash,
+    requiredCommit: null,
+    decision: null,
+    note: null,
+    version: null,
+    status: "active",
+  } as const;
+  await using screen = await render(
+    <details>
+      <summary>Request governance</summary>
+      <GovernanceAssets
+        focusedProposal={{ proposalId: proposal.id }}
+        state={{ ...emptyState, proposals: [proposal] }}
+        send={send}
+        requestId={requestId}
+        routeVersion={routeVersion}
+        receipts={[]}
+        outcomes={[]}
+        onCandidateChange={() => {}}
+      />
+    </details>,
+  );
+  await expect.element(screen.getByText("Original proposal body")).toBeVisible();
+  expect(document.activeElement?.textContent).toContain("legacy-rule");
+  await screen.getByRole("textbox", { name: "Decision note" }).fill("Owner approved");
+  await screen.getByRole("button", { name: "Publish revision" }).click();
+  expect(send).toHaveBeenCalledExactlyOnceWith({
+    action: "decide-asset",
+    proposalId: proposal.id,
+    contentHash: hash,
+    decision: "approve",
+    note: "Owner approved",
+  });
+});

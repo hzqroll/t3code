@@ -29,6 +29,12 @@ import {
   readGovernanceBaseline,
   selectedGovernanceCases,
 } from "./GovernanceBaseline.ts";
+import {
+  acceptanceCaptureCommand,
+  acceptanceParent,
+  captureAcceptanceFinding,
+  evidenceLinks,
+} from "./KnowledgeCaptureEvidence.ts";
 import { Review } from "./Review.ts";
 
 const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -330,18 +336,122 @@ const make = Effect.gen(function* () {
     } satisfies CodeAgentAcceptanceReport;
   });
   const read = Effect.fn("FinalAcceptance.read")(
-    function* (s: AuthenticatedSession, { requestId }: { requestId: string }) {
+    function* (
+      s: AuthenticatedSession,
+      { requestId, baselineId }: { requestId: string; baselineId?: string },
+    ) {
       yield* review.authorize(s);
-      return yield* report(requestId);
+      const baselines = yield* db<{
+        id: string;
+      }>`SELECT id FROM acceptance_baseline WHERE request_id=${requestId} ORDER BY rowid DESC`;
+      let state: CodeAgentAcceptanceReport;
+      if (baselineId) {
+        const [base] =
+          yield* db<Baseline>`SELECT * FROM acceptance_baseline WHERE request_id=${requestId} AND id=${baselineId}`;
+        if (!base) return yield* conflict("This acceptance baseline is unavailable.");
+        state = yield* assess(base);
+      } else state = yield* report(requestId);
+      const links = state.baselineId
+        ? yield* evidenceLinks(db, requestId, acceptanceParent(state.baselineId))
+        : [];
+      return {
+        ...state,
+        earlierBaselines: baselines.slice(1).map((b) => b.id),
+        captureDrafts: links.map((l) => ({ receiptId: l.record, draftId: l.draftId })),
+      };
     },
     db.withTransaction,
     protect,
   );
+  type AwaitedReport = Effect.Success<ReturnType<typeof assess>>;
+  const captureFinding = Effect.fnUntraced(function* (
+    base: Baseline,
+    state: AwaitedReport,
+    reportHash: string,
+    finding: Extract<CodeAgentAcceptanceCommand, { action: "capture-receipt" }>["finding"],
+    actor: string,
+    commandId: CommandId,
+  ) {
+    if (state.reportHash !== reportHash)
+      return yield* conflict("Reload the report before capturing this finding.");
+    const round = state.rounds.find((r) => r.id === finding.roundId);
+    if (!round?.receiptIds.includes(finding.receiptId))
+      return yield* conflict("This receipt does not belong to the selected acceptance round.");
+    const [row] = yield* db<{
+      receipt: string;
+      projectId: string;
+      nonce: string;
+    }>`SELECT c.receipt_json AS receipt,r.project_id AS projectId,ar.nonce
+      FROM development_check c JOIN development_request r ON r.id=${base.request_id}
+      JOIN acceptance_round ar ON ar.baseline_id=${base.id} AND ar.id=${finding.roundId}
+      WHERE c.command_id=${finding.receiptId} AND c.attempt_id=${base.attempt_id} AND c.receipt_json IS NOT NULL`;
+    if (!row) return yield* conflict("The source receipt is unavailable.");
+    const receipt = yield* readReceipt(row.receipt);
+    const index = state.plan.conditions.findIndex(
+      (_, i) => row.nonce + "-" + i === finding.receiptId,
+    );
+    const criterion = state.plan.conditions[index];
+    if (
+      !criterion ||
+      receipt.id !== finding.receiptId ||
+      receipt.requestId !== base.request_id ||
+      receipt.routeVersion !== state.plan.routeVersion ||
+      receipt.candidateSha !== state.plan.candidateSha ||
+      (yield* encodeCriterion(criterion)) !== (yield* encodeCriterion(receipt.criterion))
+    )
+      return yield* conflict("The receipt no longer matches its recorded candidate and condition.");
+    yield* captureAcceptanceFinding(
+      db,
+      row.projectId,
+      base.id,
+      round.id,
+      reportHash,
+      receipt,
+      row.receipt,
+      finding,
+      actor,
+      commandId,
+    );
+  });
   const reserve = Effect.fnUntraced(function* (
     s: AuthenticatedSession,
     input: CodeAgentAcceptanceCommand,
   ) {
     yield* review.authorize(s);
+    if (input.action === "capture-receipt") {
+      const payload = yield* encode(input);
+      if (
+        yield* acceptanceCaptureCommand(
+          db,
+          input.commandId,
+          input.requestId,
+          s.sessionId,
+          payload,
+          false,
+        )
+      )
+        return;
+      const [base] =
+        yield* db<Baseline>`SELECT * FROM acceptance_baseline WHERE request_id=${input.requestId} AND id=${input.baselineId}`;
+      if (!base) return yield* conflict("This acceptance baseline is unavailable.");
+      yield* captureFinding(
+        base,
+        yield* assess(base),
+        input.reportHash,
+        input.finding,
+        s.sessionId,
+        input.commandId,
+      );
+      yield* acceptanceCaptureCommand(
+        db,
+        input.commandId,
+        input.requestId,
+        s.sessionId,
+        payload,
+        true,
+      );
+      return;
+    }
     const [base] = yield* latest(input.requestId);
     if (input.action === "freeze") {
       const payload = yield* encode(input);
@@ -414,19 +524,51 @@ const make = Effect.gen(function* () {
       return yield* conflict("Reload the current baseline.");
     const state = yield* assess(base);
     if (input.action === "decide") {
+      const payload = input.reusableConclusion ? yield* encode(input) : null;
+      const marked = yield* acceptanceCaptureCommand(
+        db,
+        input.commandId,
+        input.requestId,
+        s.sessionId,
+        payload,
+        false,
+      );
       if (
         state.decision?.id === input.commandId &&
         state.decision.reportHash === input.reportHash &&
         state.decision.decision === input.decision &&
         state.decision.note === input.note
-      )
+      ) {
+        if (Boolean(payload) !== marked)
+          return yield* conflict(
+            "This decision was already recorded with different capture details.",
+          );
         return;
+      }
       if (
         state.decision ||
         state.reportHash !== input.reportHash ||
         (input.decision === "approve" && state.blockers.length)
       )
         return yield* conflict("Review the current evidence and resolve the listed blockers.");
+      if (input.reusableConclusion) {
+        yield* captureFinding(
+          base,
+          state,
+          input.reportHash,
+          input.reusableConclusion,
+          s.sessionId,
+          input.commandId,
+        );
+        yield* acceptanceCaptureCommand(
+          db,
+          input.commandId,
+          input.requestId,
+          s.sessionId,
+          payload,
+          true,
+        );
+      }
       yield* db`INSERT INTO acceptance_decision VALUES(${input.commandId},${base.id},${state.reportHash},${input.decision},${input.note},${yield* Clock.currentTimeMillis},${s.subject},${s.sessionId})`;
       return;
     }
@@ -473,7 +615,10 @@ const make = Effect.gen(function* () {
       }
       yield* deployments.finish(input.requestId, run.plan.routeVersion, input.commandId);
     }
-    return yield* read(s, { requestId: input.requestId });
+    return yield* read(s, {
+      requestId: input.requestId,
+      ...(input.action === "capture-receipt" ? { baselineId: input.baselineId } : {}),
+    });
   }, protect);
   const approved = Effect.fn("FinalAcceptance.approved")(
     function* (s: AuthenticatedSession, requestId: string) {

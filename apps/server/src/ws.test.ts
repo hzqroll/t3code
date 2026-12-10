@@ -9,6 +9,7 @@ import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
   AuthEnvironmentScope,
+  AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
@@ -146,6 +147,7 @@ import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as CodeAgentReview from "./codeagent/Review.ts";
+import { Development as CodeAgentDevelopment } from "./codeagent/Development.ts";
 import { StageWorkbench } from "./codeagent/StageWorkbench.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -3133,6 +3135,8 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
 
 const workbenchTags = [
   WS_METHODS.codeAgentStatus,
+  WS_METHODS.codeAgentKnowledgeProjects,
+  WS_METHODS.codeAgentKnowledgePublished,
   WS_METHODS.workflowsGet,
   WS_METHODS.workflowsAnswer,
   WS_METHODS.workflowsResume,
@@ -3194,6 +3198,15 @@ const makeWorkbenchClient = Effect.fn("test.makeWorkbenchClient")(function* (
     Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
     Layer.mock(ServerEnvironment.ServerEnvironment)({
       getEnvironmentId: Effect.succeed(EnvironmentId.make("workbench-test-host")),
+    }),
+    Layer.mock(CodeAgentDevelopment)({
+      knowledgeProjects: () => Effect.succeed([{ id: "project-1", name: "Project" }]),
+      publishedKnowledge: (projectId) =>
+        Effect.succeed({
+          status: "ready",
+          rootPath: "/vault/" + projectId,
+          available: [],
+        }),
     }),
     Layer.mock(EnvironmentAuth.EnvironmentAuth)({
       // Another client's session beside this one: the answer names only the one that sent it.
@@ -3368,6 +3381,38 @@ it.effect("codeAgent.status returns the serving environment and protocol only to
     const unprivileged = yield* makeWorkbenchClient([], []);
     const error = yield* unprivileged[WS_METHODS.codeAgentStatus]({}).pipe(Effect.flip);
     assert.equal(error.requiredPermission, AuthOrchestrationReadScope);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect("reads published codeAgent knowledge with project and file access", () =>
+  Effect.gen(function* () {
+    const reader = yield* makeWorkbenchClient(
+      [AuthOrchestrationReadScope, AuthFilesystemReadScope],
+      [],
+    );
+    assert.deepEqual(yield* reader[WS_METHODS.codeAgentKnowledgeProjects]({}), [
+      { id: "project-1", name: "Project" },
+    ]);
+    assert.equal(
+      (yield* reader[WS_METHODS.codeAgentKnowledgePublished]({ projectId: "project-1" })).rootPath,
+      "/vault/project-1",
+    );
+
+    const projectOnly = yield* makeWorkbenchClient([AuthOrchestrationReadScope], []);
+    const fileOnly = yield* makeWorkbenchClient([AuthFilesystemReadScope], []);
+    for (const [client, requiredScope] of [
+      [projectOnly, AuthFilesystemReadScope],
+      [fileOnly, AuthOrchestrationReadScope],
+    ] as const) {
+      const projectsError = yield* client[WS_METHODS.codeAgentKnowledgeProjects]({}).pipe(
+        Effect.flip,
+      );
+      const knowledgeError = yield* client[WS_METHODS.codeAgentKnowledgePublished]({
+        projectId: "project-1",
+      }).pipe(Effect.flip);
+      assert.propertyVal(projectsError, "requiredPermission", requiredScope);
+      assert.propertyVal(knowledgeError, "requiredPermission", requiredScope);
+    }
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
 

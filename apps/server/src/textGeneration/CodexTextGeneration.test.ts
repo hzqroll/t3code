@@ -250,6 +250,40 @@ function withFakeCodexEnv<A, E, R>(
 }
 
 it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
+  it.effect(
+    "isolates knowledge advice and refuses to proceed if model tools cannot be checked",
+    () =>
+      Effect.gen(function* () {
+        const input = {
+          cwd: process.cwd(),
+          prompt: "Supplied evidence only",
+          modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "test-model"),
+        };
+        const output = {
+          disposition: "insufficient",
+          rationale: "Missing expected outcome",
+          suggestedBody: "",
+          references: [],
+          example: "One missing number has no confirmed action.",
+        };
+        const result = yield* withFakeCodexEnv(
+          {
+            output: JSON.stringify(output),
+            requireArg: "features.shell_tool=false",
+            mcpServers: [{ name: "extra", enabled: true }],
+            requireMcpServersOff: ["extra"],
+          },
+          (service) => service.generateKnowledgeAdvice!(input),
+        );
+        expect(result).toEqual(output);
+        const denied = yield* withFakeCodexEnv(
+          { output: JSON.stringify(output), mcpServers: 1 },
+          (service) => service.generateKnowledgeAdvice!(input).pipe(Effect.flip),
+        );
+        expect(denied.detail).toContain("isolation");
+      }),
+  );
+
   it.effect.each(["exec", "mcp list"] as const)(
     "kills a stalled %s CLI when its request is interrupted",
     (command) =>

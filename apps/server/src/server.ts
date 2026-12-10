@@ -941,7 +941,12 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer.pipe(
       Layer.provide(
-        Layer.mergeAll(CodeAgent.execution, CodeAgent.validation, CodeAgent.acceptance),
+        Layer.mergeAll(
+          CodeAgent.execution,
+          CodeAgent.validation,
+          CodeAgent.acceptance,
+          CodeAgent.captureAssist,
+        ),
       ),
     ),
     speechStreamRouteLayer,

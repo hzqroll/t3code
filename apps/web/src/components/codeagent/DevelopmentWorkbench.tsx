@@ -2,9 +2,18 @@ import { DependencyDiff, DependencyRouteForm } from "./DependencyRouteForm";
 import { AcceptanceWorkbench } from "./AcceptanceWorkbench";
 import { GovernanceWorkbench } from "./GovernanceWorkbench";
 import { DeploymentWorkbench } from "./DeploymentWorkbench";
-import { KnowledgeDirectoryInput, KnowledgeWorkbench } from "./KnowledgeWorkbench";
+import { KnowledgeCaptureAuthorSuggestions } from "./KnowledgeCaptureWorkbench";
+import {
+  KnowledgeDirectoryInput,
+  KnowledgeWorkbench,
+  useWorkbenchProject,
+} from "./KnowledgeWorkbench";
 import { CommandId, ThreadId, type EnvironmentId } from "@t3tools/contracts";
-import type { CodeAgentDevelopmentCommand, CodeAgentDevelopmentState } from "@t3tools/contracts";
+import type {
+  CodeAgentDevelopmentCommand,
+  CodeAgentDevelopmentState,
+  CodeAgentPendingKnowledgeProposal,
+} from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useId, useState, type FormEvent } from "react";
@@ -152,6 +161,9 @@ function RoleKnowledge({ knowledge }: { knowledge: NonNullable<Attempt["knowledg
 }
 
 function RequirementDetails({
+  projectId,
+  captureSupported,
+  focusedProposal,
   requests,
   acceptanceSupported,
   dependencySupported,
@@ -163,6 +175,9 @@ function RequirementDetails({
   run,
   disabled,
 }: {
+  projectId: string;
+  captureSupported: boolean;
+  focusedProposal?: CodeAgentPendingKnowledgeProposal | undefined;
   acceptanceSupported: boolean;
   dependencySupported: boolean;
   requests: readonly Request[];
@@ -364,6 +379,12 @@ function RequirementDetails({
       )}
       {acceptanceSupported && chosen && (
         <GovernanceWorkbench
+          focusedProposal={focusedProposal}
+          historicalRoutes={request.decisions
+            .filter((d) => d.route === "full" && d.version !== chosen.version)
+            .map((d) => d.version)}
+          projectId={projectId}
+          captureSupported={captureSupported}
           key={[env, request.id, chosen.version].join(":")}
           env={env}
           requestId={request.id}
@@ -396,6 +417,8 @@ function RequirementDetails({
             disabled={disabled}
           />
           <AcceptanceWorkbench
+            projectId={projectId}
+            captureSupported={captureSupported}
             key={current.result.candidate.sha}
             env={env}
             requestId={request.id}
@@ -405,7 +428,7 @@ function RequirementDetails({
           />
         </>
       )}
-      {request.outcomes.map(({ routeVersion, result }) => (
+      {request.outcomes.map(({ routeVersion, result, attemptId }) => (
         <div key={routeVersion} className="space-y-2 rounded-lg border p-3 text-sm">
           <h5 className="font-medium">
             {result.outcome === "upgrade" ? (
@@ -433,6 +456,15 @@ function RequirementDetails({
                   result.candidate.repositoryId}{" "}
                 · <T>Revision</T> {result.candidate.repositoryVersion}
               </p>
+              {captureSupported && attemptId && (
+                <KnowledgeCaptureAuthorSuggestions
+                  environmentId={env}
+                  projectId={projectId}
+                  requestId={request.id}
+                  attemptId={attemptId}
+                  candidate={result.candidate}
+                />
+              )}
               {result.candidate.checks.length > 0 && (
                 <ul className="list-disc space-y-1 ps-5">
                   {[...new Set(result.candidate.checks)].map((check) => (
@@ -505,10 +537,12 @@ export function DevelopmentWorkbench({
   acceptanceSupported = false,
   dependencySupported = false,
   knowledgeSupported = false,
+  captureSupported = false,
 }: {
   acceptanceSupported?: boolean;
   dependencySupported?: boolean;
   knowledgeSupported?: boolean;
+  captureSupported?: boolean;
   env: EnvironmentId;
   writable: boolean;
 }) {
@@ -517,9 +551,12 @@ export function DevelopmentWorkbench({
   const title = useId();
   const query = useEnvironmentQuery(codeAgentDevelopment({ environmentId: env, input: {} }), m);
   const send = useAtomCommand(codeAgentDevelopmentWrite, { reportFailure: false });
-  const [projectId, setProjectId] = useState("");
+  const [projectId, setProjectId] = useWorkbenchProject(env);
   const [knowledgePath, setKnowledgePath] = useState("");
   const [requestId, setRequestId] = useState("");
+  const [focusedProposal, setFocusedProposal] = useState<CodeAgentPendingKnowledgeProposal | null>(
+    null,
+  );
   const [formKey, setFormKey] = useState("");
   const [repositoriesOpen, setRepositoriesOpen] = useState(true);
   const [pending, setPending] = useState(false);
@@ -585,6 +622,7 @@ export function DevelopmentWorkbench({
                 onChange={(event) => {
                   setProjectId(event.target.value);
                   setRequestId("");
+                  setFocusedProposal(null);
                   setKnowledgePath("");
                   setError(null);
                 }}
@@ -710,10 +748,19 @@ export function DevelopmentWorkbench({
               </details>
               {knowledgeSupported && (
                 <KnowledgeWorkbench
+                  onOpenProposal={
+                    acceptanceSupported
+                      ? (proposal) => {
+                          setFocusedProposal({ ...proposal });
+                          setRequestId(proposal.requestId);
+                        }
+                      : undefined
+                  }
                   key={project.id}
                   env={env}
                   projectId={project.id}
                   writable={writable}
+                  captureSupported={captureSupported}
                 />
               )}
               {writable && (
@@ -761,7 +808,10 @@ export function DevelopmentWorkbench({
                   <select
                     className={select}
                     value={request?.id}
-                    onChange={(event) => setRequestId(event.target.value)}
+                    onChange={(event) => {
+                      setFocusedProposal(null);
+                      setRequestId(event.target.value);
+                    }}
                   >
                     {project.requests.map((r) => (
                       <option key={r.id} value={r.id}>
@@ -773,6 +823,11 @@ export function DevelopmentWorkbench({
               )}
               {request && (
                 <RequirementDetails
+                  focusedProposal={
+                    focusedProposal?.requestId === request.id ? focusedProposal : undefined
+                  }
+                  projectId={project.id}
+                  captureSupported={writable && captureSupported}
                   requests={project.requests}
                   acceptanceSupported={acceptanceSupported}
                   dependencySupported={dependencySupported}

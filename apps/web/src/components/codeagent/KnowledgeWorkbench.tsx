@@ -5,21 +5,32 @@ import {
   type CodeAgentKnowledgeContent,
   type CodeAgentKnowledgeRevision,
   type CodeAgentKnowledgeState,
+  type CodeAgentPendingKnowledgeProposal,
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { msg, T, useMessages } from "gt-react";
-import { useId, useState } from "react";
+import { InfoIcon } from "lucide-react";
+import { useId, useState, type ReactNode } from "react";
 
 import { randomUUID } from "~/lib/utils";
 import { usePrimarySettings } from "../../hooks/useSettings";
-import { codeAgentKnowledgeRead, codeAgentKnowledgeWrite } from "../../state/codeAgent";
+import {
+  codeAgentKnowledgeProjects,
+  codeAgentKnowledgePublished,
+  codeAgentKnowledgeRead,
+  codeAgentKnowledgeWrite,
+} from "../../state/codeAgent";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatDateTimeTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { knowledgeCategoryLabels } from "./GovernanceAssetDraft";
 import { KnowledgeCaptureDetails } from "./GovernanceWorkbench";
+import { KnowledgeCaptureInbox } from "./KnowledgeCaptureWorkbench";
+import { knowledgeCardTitle } from "./KnowledgeCaptureCardLabel";
+import { PendingGovernanceKnowledge } from "./PendingGovernanceKnowledge";
 
 type VaultAction = CodeAgentKnowledgeCommand extends infer Action
   ? Action extends CodeAgentKnowledgeCommand
@@ -41,12 +52,6 @@ const revisionLabels = {
 } satisfies Record<CodeAgentKnowledgeRevision["kind"], string>;
 
 const scopeLabels = { global: msg("General knowledge"), project: msg("Project knowledge") };
-
-function cardTitle(body: string, key: string) {
-  const firstLine = body.trimStart().split(/\r?\n/, 1)[0]?.trim() ?? "";
-  const heading = /^#{1,6}(?:[ \t]+(.*))?$/.exec(firstLine);
-  return (heading ? heading[1]?.replace(/[ \t]+#+$/, "").trim() : firstLine) || key;
-}
 
 export function KnowledgeDirectoryInput({
   value,
@@ -178,7 +183,10 @@ function PendingRevision({
   return (
     <details className="space-y-2 rounded-md border p-3">
       <summary className="cursor-pointer break-words font-medium">
-        {m(revisionLabels[revision.kind])} · {m(scopeLabels[revision.scope])} · {revision.key}
+        {knowledgeCardTitle(revision.content.body, revision.key)}
+        <span className="ms-2 text-xs font-normal text-muted-foreground">
+          {m(revisionLabels[revision.kind])} · {m(scopeLabels[revision.scope])} · {revision.key}
+        </span>
       </summary>
       <p className="break-all text-xs">
         <code>{revision.path}</code>
@@ -219,17 +227,200 @@ function PendingRevision({
   );
 }
 
+function KnowledgeSection({
+  heading: Heading,
+  action,
+  children,
+}: {
+  heading: "h2" | "h4";
+  action: ReactNode;
+  children: ReactNode;
+}) {
+  const title = useId();
+  return (
+    <section aria-labelledby={title} className="space-y-4 rounded-lg border p-4 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Heading id={title} className="font-medium">
+          <T>Knowledge library</T>
+        </Heading>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function KnowledgeRoot({ path }: { path: string }) {
+  return (
+    <div>
+      <dt className="font-medium">
+        <T>Knowledge library root</T>
+      </dt>
+      <dd className="break-all">
+        <code>{path}</code>
+      </dd>
+    </div>
+  );
+}
+
+function AvailableKnowledge({
+  cards,
+  heading: Heading,
+}: {
+  cards: CodeAgentKnowledgeState["available"];
+  heading: "h3" | "h5";
+}) {
+  const m = useMessages();
+  return (
+    <div className="space-y-2">
+      <Heading className="font-medium">
+        <T>Available knowledge</T>
+      </Heading>
+      {cards.length === 0 && (
+        <p>
+          <T>No approved knowledge is available for this project.</T>
+        </p>
+      )}
+      {cards.map((card) => (
+        <details key={`${card.scope}/${card.key}`} className="space-y-2 border-s-2 ps-3">
+          <summary className="cursor-pointer">
+            <span className="inline-block max-w-[calc(100%-1.25rem)] truncate align-top font-medium">
+              {knowledgeCardTitle(card.content.body, card.key, card.title)}
+            </span>
+            <span className="block break-words ps-4 text-xs text-muted-foreground">
+              {m(scopeLabels[card.scope])} · <T>Version</T> {card.version}
+            </span>
+          </summary>
+          <code className="break-all text-xs text-muted-foreground">{card.key}</code>
+          {card.path && (
+            <p className="break-all text-xs">
+              <code>{card.path}</code>
+            </p>
+          )}
+          <KnowledgeContent content={card.content} requiredCommit={card.requiredCommit} />
+        </details>
+      ))}
+    </div>
+  );
+}
+
+export function useWorkbenchProject(env: EnvironmentId) {
+  const storageKey = `t3code:codeagent-project:${env}`;
+  const [projectId, setProjectId] = useState<string | null>(() => {
+    try {
+      return window.sessionStorage.getItem(storageKey);
+    } catch {
+      return null;
+    }
+  });
+  function selectProject(id: string | null) {
+    if (!id) return;
+    setProjectId(id);
+    try {
+      window.sessionStorage.setItem(storageKey, id);
+    } catch {
+      // Browsers with storage disabled still support selection for this visit.
+    }
+  }
+  return [projectId, selectProject] as const;
+}
+
+export function KnowledgeBrowser({ env }: { env: EnvironmentId }) {
+  const m = useMessages();
+  const projectPickerId = useId();
+  const [projectId, setProjectId] = useWorkbenchProject(env);
+  const projects = useEnvironmentQuery(
+    codeAgentKnowledgeProjects({ environmentId: env, input: {} }),
+    m,
+  );
+  const project = projects.data?.find((item) => item.id === projectId) ?? projects.data?.[0];
+  const knowledge = useEnvironmentQuery(
+    project
+      ? codeAgentKnowledgePublished({ environmentId: env, input: { projectId: project.id } })
+      : null,
+    m,
+  );
+  const error = projects.error ?? knowledge.error;
+  const state = knowledge.data;
+
+  return (
+    <KnowledgeSection
+      heading="h2"
+      action={
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            projects.refresh();
+            if (project) knowledge.refresh();
+          }}
+        >
+          <T>Refresh</T>
+        </Button>
+      }
+    >
+      {project && (projects.data?.length ?? 0) > 1 ? (
+        <div className="grid gap-1">
+          <label htmlFor={projectPickerId} className="font-medium">
+            <T>Project</T>
+          </label>
+          <Select value={project.id} onValueChange={setProjectId}>
+            <SelectTrigger id={projectPickerId} size="sm">
+              <SelectValue>{project.name}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              {projects.data?.map((item) => (
+                <SelectItem key={item.id} value={item.id}>
+                  {item.name}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        </div>
+      ) : (
+        project && <p className="font-medium">{project.name}</p>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {state && project && (
+        <div key={project.id} className="space-y-4">
+          <p role="status">{m(statusLabels[state.status])}</p>
+          {state.rootPath && (
+            <dl>
+              <KnowledgeRoot path={state.rootPath} />
+            </dl>
+          )}
+          <AvailableKnowledge cards={state.available} heading="h3" />
+        </div>
+      )}
+      {projects.data?.length === 0 && (
+        <p>
+          <T>No projects yet</T>
+        </p>
+      )}
+      {!error && (!projects.data || (project && !state)) && (
+        <p>
+          <T>Loading…</T>
+        </p>
+      )}
+    </KnowledgeSection>
+  );
+}
+
 export function KnowledgeWorkbench({
   env,
   projectId,
   writable,
+  captureSupported = false,
+  onOpenProposal,
 }: {
   env: EnvironmentId;
   projectId: string;
   writable: boolean;
+  captureSupported?: boolean;
+  onOpenProposal?: ((proposal: CodeAgentPendingKnowledgeProposal) => void) | undefined;
 }) {
   const m = useMessages();
-  const title = useId();
   const format = usePrimarySettings((settings) => settings.timestampFormat);
   const query = useEnvironmentQuery(
     codeAgentKnowledgeRead({ environmentId: env, input: { projectId } }),
@@ -256,12 +447,10 @@ export function KnowledgeWorkbench({
   };
 
   return (
-    <section aria-labelledby={title} className="space-y-4 rounded-lg border p-4 text-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h4 id={title} className="font-medium">
-          <T>Knowledge library</T>
-        </h4>
-        {canWrite ? (
+    <KnowledgeSection
+      heading="h4"
+      action={
+        canWrite ? (
           <Button
             type="button"
             size="sm"
@@ -275,24 +464,23 @@ export function KnowledgeWorkbench({
           <Button type="button" size="sm" variant="outline" onClick={query.refresh}>
             <T>Refresh</T>
           </Button>
-        )}
-      </div>
+        )
+      }
+    >
       {(error ?? query.error) && <p role="alert">{error ?? query.error}</p>}
       {state ? (
         <>
-          <p role="status">{m(statusLabels[state.status])}</p>
-          {state.detail && <p className="break-words">{state.detail}</p>}
-          <dl className="space-y-2">
-            {state.rootPath && (
-              <div>
-                <dt className="font-medium">
-                  <T>Knowledge library root</T>
-                </dt>
-                <dd className="break-all">
-                  <code>{state.rootPath}</code>
-                </dd>
-              </div>
+          <div role="status" className="space-y-2">
+            {(state.status !== "ready" || !state.detail) && <p>{m(statusLabels[state.status])}</p>}
+            {state.detail && (
+              <p className="flex items-start gap-2 rounded-md border p-3">
+                <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
+                <span className="min-w-0 whitespace-pre-line break-words">{state.detail}</span>
+              </p>
             )}
+          </div>
+          <dl className="space-y-2">
+            {state.rootPath && <KnowledgeRoot path={state.rootPath} />}
             {state.configuredPath && state.configuredPath !== state.rootPath && (
               <div>
                 <dt className="font-medium">
@@ -370,6 +558,12 @@ export function KnowledgeWorkbench({
               </ul>
             </div>
           )}
+          {captureSupported && canWrite && (
+            <KnowledgeCaptureInbox environmentId={env} projectId={projectId} />
+          )}
+          {captureSupported && canWrite && onOpenProposal && (
+            <PendingGovernanceKnowledge env={env} projectId={projectId} onOpen={onOpenProposal} />
+          )}
           {state.revisions.length > 0 && (
             <div className="space-y-2">
               <h5 className="font-medium">
@@ -386,37 +580,7 @@ export function KnowledgeWorkbench({
               ))}
             </div>
           )}
-          <div className="space-y-2">
-            <h5 className="font-medium">
-              <T>Available knowledge</T>
-            </h5>
-            {state.available.length === 0 && (
-              <p>
-                <T>No approved knowledge is available for this project.</T>
-              </p>
-            )}
-            {state.available.map((card) => {
-              const title = cardTitle(card.content.body, card.key);
-              return (
-                <details key={`${card.scope}/${card.key}`} className="space-y-2 border-s-2 ps-3">
-                  <summary className="cursor-pointer">
-                    <span className="inline-block max-w-[calc(100%-1.25rem)] truncate align-top font-medium">
-                      {title}
-                    </span>
-                    <span className="block break-words ps-4 text-xs text-muted-foreground">
-                      {m(scopeLabels[card.scope])} · {card.key} · <T>Version</T> {card.version}
-                    </span>
-                  </summary>
-                  {card.path && (
-                    <p className="break-all text-xs">
-                      <code>{card.path}</code>
-                    </p>
-                  )}
-                  <KnowledgeContent {...card} />
-                </details>
-              );
-            })}
-          </div>
+          <AvailableKnowledge cards={state.available} heading="h5" />
         </>
       ) : (
         !query.error && (
@@ -425,6 +589,6 @@ export function KnowledgeWorkbench({
           </p>
         )
       )}
-    </section>
+    </KnowledgeSection>
   );
 }

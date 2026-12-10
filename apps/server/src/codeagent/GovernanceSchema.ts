@@ -82,10 +82,20 @@ export const ensureGovernanceSchema = Effect.fn("Governance.ensureSchema")(funct
   const vaultColumns = yield* db<{ name: string }>`PRAGMA table_info(knowledge_vault_project)`;
   if (!vaultColumns.some((column) => column.name === "canonical_scope"))
     yield* db`ALTER TABLE knowledge_vault_project ADD COLUMN canonical_scope TEXT`;
+  if (!vaultColumns.some((column) => column.name === "initialized_identity"))
+    yield* db`ALTER TABLE knowledge_vault_project ADD COLUMN initialized_identity TEXT`;
+  if (!vaultColumns.some((column) => column.name === "binding_confirmed"))
+    yield* db`ALTER TABLE knowledge_vault_project ADD COLUMN binding_confirmed INTEGER NOT NULL DEFAULT 0`;
   yield* db`CREATE TABLE IF NOT EXISTS knowledge_vault_repository (
     repository_id TEXT PRIMARY KEY REFERENCES development_repository,
     folder TEXT NOT NULL, remote TEXT, version INTEGER NOT NULL
   )`;
+  const repositoryColumns = yield* db<{
+    name: string;
+  }>`PRAGMA table_info(knowledge_vault_repository)`;
+  // The first registration is version 1. Revalidate legacy bindings before using them.
+  if (!repositoryColumns.some((column) => column.name === "version"))
+    yield* db`ALTER TABLE knowledge_vault_repository ADD COLUMN version INTEGER NOT NULL DEFAULT 0`;
   yield* db`CREATE TABLE IF NOT EXISTS knowledge_vault_file (
     root TEXT NOT NULL, project_scope TEXT NOT NULL, asset_key TEXT NOT NULL,
     path TEXT NOT NULL, version INTEGER NOT NULL, digest TEXT NOT NULL,

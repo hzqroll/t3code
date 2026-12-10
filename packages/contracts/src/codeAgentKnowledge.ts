@@ -64,6 +64,7 @@ export const CodeAgentKnowledgeState = Schema.Struct({
   available: Schema.Array(
     Schema.Struct({
       ...approved.fields,
+      title: Schema.optionalKey(Schema.String),
       key: id,
       scope,
       path: Schema.NullOr(CodeAgentKnowledgePath),
@@ -71,3 +72,10 @@ export const CodeAgentKnowledgeState = Schema.Struct({
   ),
 });
 export type CodeAgentKnowledgeState = typeof CodeAgentKnowledgeState.Type;
+
+export const CodeAgentKnowledgeProjects = Schema.Array(Schema.Struct({ id, name: Schema.String }));
+
+export const CodeAgentKnowledgePublished = CodeAgentKnowledgeState.mapFields(
+  ({ rootPath, status, available }) => ({ rootPath, status, available }),
+);
+export type CodeAgentKnowledgePublished = typeof CodeAgentKnowledgePublished.Type;

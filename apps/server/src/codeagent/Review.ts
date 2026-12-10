@@ -3,6 +3,8 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Hex from "effect/encoding/Hex";
 import * as Schema from "effect/Schema";
 import {
+  AuthOrchestrationOperateScope,
+  sessionGrantsScope,
   type CodeAgentDecideInput,
   type CodeAgentReceipt,
   CodeAgentRequestError,
@@ -35,6 +37,7 @@ const invalidCode = () =>
 const stale = () =>
   failure("stale-revision", "The reviewed revision has changed or expired. Reload the artifact.");
 const canPair = (s: AuthenticatedSession) =>
+  sessionGrantsScope({ authenticated: true, scopes: s.scopes }, AuthOrchestrationOperateScope) &&
   (s.subject === "desktop-bootstrap" ||
     s.subject === "one-time-token" ||
     s.subject === "cloud-connect") &&

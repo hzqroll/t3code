@@ -1,3 +1,5 @@
+import { useEnvironment } from "../../state/environments";
+import { messageReceiptBatches } from "../codeagent/ChatKnowledgeReceipts";
 import { T, useGT, useMessages, Var } from "gt-react";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
@@ -518,6 +520,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     setExpandedAttemptIds(paintedExpandedAttemptIds);
   }
   const citationThreadRef = parseScopedThreadKey(routeThreadKey);
+  const receiptEnvironment = useEnvironment(citationThreadRef?.environmentId ?? null);
   const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);
   const [minimapStripMap] = useState(() => new Map<string, HTMLSpanElement>());
   const normalizedFindQuery = findQuery.trim();
@@ -1094,6 +1097,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     timestampFormat,
     routeThreadKey,
     threadRef: citationThreadRef,
+    knowledgeReceiptBatches: receiptEnvironment?.serverConfig?.environment.capabilities
+      .codeAgentChatReceipts
+      ? messageReceiptBatches(rows)
+      : undefined,
     markdownCwd,
     resolvedTheme,
     workspaceRoot,

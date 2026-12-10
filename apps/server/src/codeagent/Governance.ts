@@ -23,7 +23,13 @@ import { CandidateValidation } from "./CandidateValidation.ts";
 import { Database } from "./Database.ts";
 import { Review } from "./Review.ts";
 import { captureAssetSnapshot, conflict, visibleGovernanceAssets } from "./GovernanceBaseline.ts";
-import { knowledgeProjectScope } from "./KnowledgeVaultScope.ts";
+import { knowledgeProjectBinding } from "./KnowledgeVaultScope.ts";
+import {
+  captureDocumentExcerpt,
+  documentParent,
+  documentRecord,
+  evidenceLinks,
+} from "./KnowledgeCaptureEvidence.ts";
 import { syncKnowledgeVault } from "./KnowledgeVault.ts";
 
 type State = CodeAgentGovernanceState;
@@ -32,6 +38,7 @@ type Proposal = State["proposals"][number];
 type AssetRow = Omit<Proposal, "content" | "historicalScope"> & {
   content: string;
   storageScope: string;
+  knowledgeProject: string | null;
 };
 type Command = CodeAgentGovernanceCommand;
 type Query = CodeAgentGovernanceQuery;
@@ -82,7 +89,8 @@ const make = Effect.gen(function* () {
   const documents = db<Document>`SELECT stage,revision,body_hash AS bodyHash,body,parent_requirement AS parentRequirement,
     decision,note FROM governance_document`;
   const proposals = db<AssetRow>`SELECT a.id, CASE a.project_scope WHEN '' THEN 'global' ELSE 'project' END AS scope,
-    a.project_scope AS storageScope,a.asset_key AS key,a.base_version AS baseVersion,a.content,
+    a.project_scope AS storageScope,a.knowledge_project_id AS knowledgeProject,
+    a.asset_key AS key,a.base_version AS baseVersion,a.content,
     a.content_hash AS contentHash,a.required_commit AS requiredCommit,a.decision,a.note,a.version,a.status FROM governance_asset a`;
   const route = Effect.fnUntraced(function* (q: Query, current: boolean) {
     const [r] = yield* db<{
@@ -165,7 +173,7 @@ const make = Effect.gen(function* () {
     function* (s: AuthenticatedSession, q: Query) {
       yield* review.authorize(s);
       const { projectId } = yield* route(q, false);
-      const scope = yield* knowledgeProjectScope(db, projectId);
+      const { scope, knowledgeId } = yield* knowledgeProjectBinding(db, projectId);
       const rows =
         yield* db<AssetRow>`${proposals} WHERE ${visibleGovernanceAssets(db, projectId, scope)}
         OR EXISTS(SELECT 1 FROM governance_snapshot_entry e WHERE e.request_id=${q.requestId}
@@ -185,22 +193,33 @@ const make = Effect.gen(function* () {
       const snapshot = yield* db<
         State["snapshot"][number]
       >`SELECT e.generation,CASE a.project_scope WHEN '' THEN 'global' ELSE 'project' END AS scope,a.asset_key AS key,a.version,a.id AS proposalId,CASE WHEN EXISTS(SELECT 1 FROM governance_asset unsafe WHERE unsafe.project_scope=a.project_scope AND unsafe.asset_key=a.asset_key AND unsafe.version>=a.version AND unsafe.status='quarantined') THEN 'quarantined' ELSE a.status END AS status FROM governance_snapshot_entry e JOIN governance_asset a ON a.id=e.proposal_id WHERE e.request_id=${q.requestId} AND e.route_version=${q.routeVersion} ORDER BY e.generation,a.asset_key`;
+      const links = yield* evidenceLinks(db, q.requestId, documentParent(q.routeVersion));
       return {
-        documents: yield* history(q),
+        documents: (yield* history(q)).map((doc) => ({
+          ...doc,
+          captureDraftIds: links
+            .filter((l) => l.record === documentRecord(doc.stage, doc.revision))
+            .map((l) => l.draftId),
+        })),
         questions: yield* db<
           State["questions"][number]
         >`SELECT q.id,q.stage,q.revision,d.body_hash AS bodyHash,q.question,q.answer FROM governance_question q JOIN governance_document d USING(request_id,route_version,stage,revision) WHERE q.request_id=${q.requestId} AND q.route_version=${q.routeVersion} ORDER BY q.rowid`,
-        proposals: yield* Effect.forEach(rows, ({ storageScope, content: encoded, ...row }) =>
-          decodeContent(encoded).pipe(
-            Effect.map((content) => ({
-              ...row,
-              content,
-              ...(storageScope !== "" &&
-              storageScope !== (content.kind === "knowledge" ? scope : projectId)
-                ? { historicalScope: true as const }
-                : {}),
-            })),
-          ),
+        proposals: yield* Effect.forEach(
+          rows,
+          ({ storageScope, knowledgeProject, content: encoded, ...row }) =>
+            decodeContent(encoded).pipe(
+              Effect.map((content) => ({
+                ...row,
+                content,
+                ...((storageScope !== "" &&
+                  storageScope !== (content.kind === "knowledge" ? scope : projectId)) ||
+                (content.kind === "knowledge" &&
+                  storageScope !== "" &&
+                  knowledgeProject !== knowledgeId)
+                  ? { historicalScope: true as const }
+                  : {}),
+              })),
+            ),
         ),
         ...(yield* preview(q, current, snapshot, rows)),
         generation: current,
@@ -227,7 +246,7 @@ const make = Effect.gen(function* () {
   );
   const documentCommand = Effect.fnUntraced(function* (
     s: AuthenticatedSession,
-    c: Extract<Command, { stage: Document["stage"] }>,
+    c: Exclude<Extract<Command, { stage: Document["stage"] }>, { action: "capture-document" }>,
   ) {
     const { route: choice } = yield* route(c, true);
     if (choice !== "full") return yield* conflict("Document review belongs to a full route.");
@@ -323,16 +342,25 @@ const make = Effect.gen(function* () {
     >,
     project: string,
   ) {
-    const knowledgeScope = yield* knowledgeProjectScope(db, project);
+    const { scope: knowledgeScope, knowledgeId } = yield* knowledgeProjectBinding(db, project);
     if (c.action === "propose-asset" || c.action === "propose-knowledge") {
       const scope =
         c.scope === "global" ? "" : c.content.kind === "knowledge" ? knowledgeScope : project;
       if (c.scope === "global" && c.content.kind !== "knowledge")
         return yield* conflict("Executable cases and verification policies need a project.");
       const [base] = yield* latest(scope, c.key);
+      const previous = base ? yield* decodeContent(base.content) : null;
+      if (
+        scope &&
+        c.content.kind === "knowledge" &&
+        previous?.kind === "knowledge" &&
+        base?.knowledgeProject !== knowledgeId
+      )
+        return yield* conflict(
+          "This identifier belongs to a different knowledge project. Choose a new identifier.",
+        );
       if (c.baseVersion !== (base?.version ?? 0))
         return yield* conflict("Compare the latest published revision and rebase this proposal.");
-      const previous = base ? yield* decodeContent(base.content) : null;
       if (previous && previous.kind !== c.content.kind)
         return yield* conflict("An asset keeps its kind across revisions.");
       if (c.content.kind === "knowledge") {
@@ -344,8 +372,8 @@ const make = Effect.gen(function* () {
           return yield* conflict("Keep the knowledge classification when revising this entry.");
       }
       const content = encodeContent(c.content);
-      yield* db`INSERT INTO governance_asset(id,project_scope,asset_key,base_version,content,content_hash,required_commit,status,proposed_by,request_id)
-        VALUES(${c.commandId},${scope},${c.key},${c.baseVersion},${content},${yield* hash(encodeIdentity([scope, c.key, c.baseVersion, content, c.requiredCommit]))},${c.requiredCommit},'active',${s.sessionId},${c.requestId})`;
+      yield* db`INSERT INTO governance_asset(id,project_scope,asset_key,base_version,content,content_hash,required_commit,status,proposed_by,request_id,knowledge_project_id)
+        VALUES(${c.commandId},${scope},${c.key},${c.baseVersion},${content},${yield* hash(encodeIdentity([scope, c.key, c.baseVersion, content, c.requiredCommit]))},${c.requiredCommit},'active',${s.sessionId},${c.requestId},${scope && c.content.kind === "knowledge" ? knowledgeId : null})`;
       return;
     }
     if (c.action === "restore-asset" || c.action === "quarantine-case") {
@@ -388,8 +416,8 @@ const make = Effect.gen(function* () {
         return yield* conflict("Admit a new tested revision to restore coverage after quarantine.");
       if (c.action === "restore-asset" && source.status !== "active")
         return yield* conflict("Choose a previously active release for restoration.");
-      yield* db`INSERT INTO governance_asset(id,project_scope,asset_key,base_version,content,content_hash,required_commit,decision,note,version,status,proposed_by,decided_by,request_id)
-        VALUES(${c.commandId},${scope},${c.key},${current.version},${source.content},${yield* hash(encodeIdentity([scope, c.key, current.version, source.content, source.requiredCommit]))},${source.requiredCommit},'approve',${c.note},${current.version + 1},${c.action === "quarantine-case" ? "quarantined" : "active"},${s.sessionId},${s.sessionId},${c.requestId})`;
+      yield* db`INSERT INTO governance_asset(id,project_scope,asset_key,base_version,content,content_hash,required_commit,decision,note,version,status,proposed_by,decided_by,request_id,knowledge_project_id)
+        VALUES(${c.commandId},${scope},${c.key},${current.version},${source.content},${yield* hash(encodeIdentity([scope, c.key, current.version, source.content, source.requiredCommit]))},${source.requiredCommit},'approve',${c.note},${current.version + 1},${c.action === "quarantine-case" ? "quarantined" : "active"},${s.sessionId},${s.sessionId},${c.requestId},${source.knowledgeProject})`;
       return;
     }
     const row = yield* proposalFor(project, knowledgeScope, c.proposalId);
@@ -545,10 +573,19 @@ const make = Effect.gen(function* () {
     yield* db.withTransaction(
       Effect.gen(function* () {
         if (yield* replay()) return;
-        const { projectId } = yield* route(c, true);
+        const { projectId } = yield* route(c, c.action !== "capture-document");
         switch (c.action) {
-          case "revise-document":
+          case "capture-document":
+            yield* captureDocumentExcerpt(db, projectId, c, c.excerpt);
+            break;
           case "decide-document":
+            if (c.reusableConclusion && c.decision !== "approve")
+              return yield* conflict("Capture a conclusion from an approved document.");
+            yield* documentCommand(s, c);
+            if (c.reusableConclusion)
+              yield* captureDocumentExcerpt(db, projectId, c, c.reusableConclusion);
+            break;
+          case "revise-document":
           case "raise-question":
           case "answer-question":
             yield* documentCommand(s, c);

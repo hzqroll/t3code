@@ -15,7 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { conflict } from "./GovernanceBaseline.ts";
-import { knowledgeProjectScope } from "./KnowledgeVaultScope.ts";
+import { knowledgeProjectBinding } from "./KnowledgeVaultScope.ts";
 import {
   digest,
   discoverProjects,
@@ -153,19 +153,23 @@ const lastState = (config: Configuration) => {
   return state._tag === "Some" ? state.value : empty(config);
 };
 
-const findReleases = Effect.fnUntraced(function* (db: Db, projectId: string) {
-  const rows = yield* db<Omit<Available, "content" | "path"> & { content: string }>`
+const findReleases = Effect.fnUntraced(function* (db: Db, projectId: string, knowledgeId: string) {
+  const rows = yield* db<
+    Omit<Available, "content" | "path" | "title"> & { content: string; title: string | null }
+  >`
     SELECT CASE a.project_scope WHEN '' THEN 'global' ELSE 'project' END AS scope, a.asset_key AS key,
-      a.version, a.content, a.required_commit AS requiredCommit
-    FROM governance_asset a WHERE a.project_scope IN ('',${projectId}) AND a.status='active'
+      a.version, a.content, a.required_commit AS requiredCommit, json_extract(d.content,'$.title') AS title
+    FROM governance_asset a LEFT JOIN knowledge_capture_draft d ON d.release_id=a.id AND d.state='published'
+    WHERE a.project_scope IN ('',${projectId}) AND (a.project_scope='' OR a.knowledge_project_id=${knowledgeId}) AND a.status='active'
       AND json_extract(a.content,'$.kind')='knowledge' AND a.version=(
         SELECT MAX(v.version) FROM governance_asset v
         WHERE v.project_scope=a.project_scope AND v.asset_key=a.asset_key)
     ORDER BY a.project_scope, a.asset_key`;
-  return yield* Effect.forEach(rows, (row) =>
+  return yield* Effect.forEach(rows, ({ title, ...row }) =>
     Effect.map(
       decodeContent(row.content),
-      (content) => ({ ...row, content, path: null }) satisfies Available,
+      (content) =>
+        ({ ...row, ...(title ? { title } : {}), content, path: null }) satisfies Available,
     ),
   );
 });
@@ -188,7 +192,11 @@ export const getKnowledgeVault = Effect.fn("KnowledgeVault.get")(function* (
   yield* projectFor(db, projectId);
   const config = yield* configuration(db, projectId);
   const saved = lastState(config);
-  const releases = yield* findReleases(db, config.canonicalScope ?? projectId);
+  const releases = yield* findReleases(
+    db,
+    config.canonicalScope ?? projectId,
+    config.importedProject ?? projectId,
+  );
   const paths = new Map(saved.available.map((p) => [identity(p.scope, p.key), p]));
   return {
     ...saved,
@@ -322,7 +330,8 @@ const sync = Effect.fnUntraced(function* (db: Db, project: Project) {
   const config = yield* configuration(db, project.id);
   const rootPath = rootFor(config);
   let canonicalScope = config.canonicalScope ?? project.id;
-  let releases = yield* findReleases(db, canonicalScope);
+  const previousKnowledgeId = config.importedProject ?? project.id;
+  let releases = yield* findReleases(db, canonicalScope, previousKnowledgeId);
   const persist = (state: State) => persistState(db, project.id, state);
   if (rootPath === null) return yield* persist({ ...empty(config), available: releases });
   const opened = yield* file(() =>
@@ -432,14 +441,20 @@ const sync = Effect.fnUntraced(function* (db: Db, project: Project) {
     config.importedProject === null
   )
     yield* db`UPDATE knowledge_vault_project SET imported_project=${selection.target.projectId} WHERE project_id=${project.id}`;
-  if (canonicalScope !== (config.canonicalScope ?? project.id))
-    releases = yield* findReleases(db, canonicalScope);
+  const knowledgeId = selection?.target?.projectId ?? previousKnowledgeId;
+  if (
+    canonicalScope !== (config.canonicalScope ?? project.id) ||
+    knowledgeId !== previousKnowledgeId
+  )
+    releases = yield* findReleases(db, canonicalScope, knowledgeId);
   const globalCards = yield* attempt(() => scanCards(root, GlobalDirectory, "global"));
   const projectCards = projectPath
     ? yield* attempt(() => scanCards(root, projectPath!, "project"))
     : undefined;
-  if ((globalCards?.invalid ?? 0) + (projectCards?.invalid ?? 0) > 0)
-    detail.push("Some Markdown cards have invalid metadata or are not regular files.");
+  const issues = [...(globalCards?.issues ?? []), ...(projectCards?.issues ?? [])];
+  const remainingIssues =
+    (globalCards?.invalid ?? 0) + (projectCards?.invalid ?? 0) - issues.length;
+  if (remainingIssues > 0) issues.push(`And ${remainingIssues} more invalid Markdown files.`);
   const cards = [...(globalCards?.cards ?? []), ...(projectCards?.cards ?? [])];
   const byCard = new Map<string, VaultCard[]>();
   for (const card of cards) {
@@ -476,15 +491,35 @@ const sync = Effect.fnUntraced(function* (db: Db, project: Project) {
     for (const card of duplicates) {
       if (
         card.digest === releaseDigest ||
-        (distinct.size === 1 && card.digest === baseline?.digest)
+        (release && distinct.size === 1 && card.digest === baseline?.digest)
       )
         continue;
       if (!release || !baseline) {
-        const historical = yield* db<{ content: string; requiredCommit: string | null }>`
-          SELECT content,required_commit AS requiredCommit FROM governance_asset
+        const historical = yield* db<{
+          content: string;
+          requiredCommit: string | null;
+          knowledgeId: string | null;
+        }>`
+          SELECT content,required_commit AS requiredCommit,knowledge_project_id AS knowledgeId FROM governance_asset
           WHERE project_scope=${projectScope(card.scope, canonicalScope)} AND asset_key=${card.key}
           AND version IS NOT NULL AND json_extract(content,'$.kind')='knowledge' ORDER BY version DESC`;
-        const known = yield* Effect.forEach(historical, (item) =>
+        if (
+          card.scope === "project" &&
+          !release &&
+          historical.length &&
+          historical[0]!.knowledgeId !== knowledgeId
+        ) {
+          issues.push(
+            card.path +
+              ": This codeagent-id is reserved by another knowledge project. Choose a new identifier to review this file.",
+          );
+          continue;
+        }
+        const history =
+          card.scope === "project"
+            ? historical.filter((item) => item.knowledgeId === knowledgeId)
+            : historical;
+        const known = yield* Effect.forEach(history, (item) =>
           decodeContent(item.content).pipe(
             Effect.map((content) => semanticDigest(content, item.requiredCommit)),
           ),
@@ -549,8 +584,15 @@ const sync = Effect.fnUntraced(function* (db: Db, project: Project) {
       continue;
     }
     if (!card && baseline?.version === release.version) continue;
-    const relative = yield* attempt(() => writeCard(root, base, release, card, created));
-    if (!relative) continue;
+    const relative = yield* attempt(() =>
+      writeCard(root, base, release, card, created, release.title),
+    );
+    if (!relative) {
+      detail.push(
+        `${release.key} v${release.version} is published. Restore write access and sync to retry.`,
+      );
+      continue;
+    }
     paths.set(id, relative);
     yield* db`INSERT INTO knowledge_vault_file(root,project_scope,asset_key,path,version,digest)
       VALUES(${root},${projectScope(release.scope, canonicalScope)},${release.key},${relative},${release.version},${releasedDigest})
@@ -560,7 +602,11 @@ const sync = Effect.fnUntraced(function* (db: Db, project: Project) {
     configuredPath: config.configuredPath,
     rootPath,
     status: detail.length === 0 ? "ready" : "pending-sync",
-    detail: Array.from(new Set(detail)).join(" ") || null,
+    detail:
+      [...new Set([...detail, ...issues])].join("\n") ||
+      (projectPath === null && repos.length === 0
+        ? "Register a local repository to create this project's knowledge folder. General knowledge is already available."
+        : null),
     lastSyncedAt: now,
     bindingCandidates: (selection?.blocked ? selection.candidates : []).map(
       ({ projectId, name, path: folder }) => ({
@@ -666,9 +712,14 @@ export const decideKnowledgeRevision = Effect.fn("KnowledgeVault.decideRevision"
       const revision = current.revisions.find(
         (item) => item.id === input.revisionId && item.contentHash === input.contentHash,
       );
-      if (state.status === "unavailable" || current.status === "unavailable" || !revision)
+      if (state.status === "unavailable" || current.status === "unavailable")
         return yield* conflict("Refresh and review the current Markdown version before deciding.");
-      const scope = projectScope(revision.scope, yield* knowledgeProjectScope(db, input.projectId));
+      if (!revision)
+        return yield* conflict(
+          "This candidate is no longer current. Check published knowledge for a decision from another session and reload the latest file changes.",
+        );
+      const binding = yield* knowledgeProjectBinding(db, input.projectId);
+      const scope = projectScope(revision.scope, binding.scope);
       const [baseline] = yield* db<{ version: number; kind: string }>`
       SELECT version,json_extract(content,'$.kind') AS kind FROM governance_asset
       WHERE project_scope=${scope} AND asset_key=${revision.key} AND version IS NOT NULL
@@ -687,9 +738,9 @@ export const decideKnowledgeRevision = Effect.fn("KnowledgeVault.decideRevision"
         );
         const approvalId = "vault-" + digest(encodeJson([input.projectId, revision.id]));
         yield* db`INSERT INTO governance_asset(id,project_scope,asset_key,base_version,content,content_hash,required_commit,
-        decision,version,status,proposed_by,decided_by,request_id)
+        decision,version,status,proposed_by,decided_by,request_id,knowledge_project_id)
         VALUES(${approvalId},${scope},${revision.key},${revision.baseVersion},${content},${contentHash},${revision.requiredCommit},
-          'approve',${revision.baseVersion + 1},'active','obsidian',${actor},NULL)`;
+          'approve',${revision.baseVersion + 1},'active','obsidian',${actor},NULL,${scope ? binding.knowledgeId : null})`;
       }
       yield* db`INSERT INTO knowledge_vault_decision(project_id,revision_id,content_hash,decision,owner,decided_at)
       VALUES(${input.projectId},${input.revisionId},${input.contentHash},${input.decision},${actor},${yield* Clock.currentTimeMillis})`;

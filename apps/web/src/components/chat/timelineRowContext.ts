@@ -47,6 +47,7 @@ export interface TurnItemSource {
 }
 
 export interface TimelineRowSharedState {
+  readonly knowledgeReceiptBatches?: ReadonlyMap<MessageId, readonly MessageId[]> | undefined;
   pendingApprovals: ReadonlyMap<RuntimeRequestId, PendingApproval>;
   respondingRequestIds: ReadonlyArray<RuntimeRequestId>;
   canOperateThread: boolean;

@@ -86,6 +86,11 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 
 `evals/` checks how real models behave with T3 Code's model-facing text: agent instructions, MCP tool descriptions and schemas, and generated titles. Before changing that text, read [evals/README.md](evals/README.md) and run the evals it names. When fixing a model behavior bug, add a case that fails before the fix.
 
+## 本 fork 的分支约定
+
+- `origin` 是自己的 fork（`hzqroll/t3code`），`master` 是主分支。项目的提交和改动最终都合入此 fork 的 `master`，并推送到 `origin/master`。
+- `upstream` 是原项目（`pingdotgg/t3code`）。现阶段保持两个项目独立，暂停从 `upstream` 合入改动，也暂停向 `upstream` 合并本 fork 的改动。
+
 ## Pull requests
 
 - Never make a PR unless the developer explicitly asks you to do so.

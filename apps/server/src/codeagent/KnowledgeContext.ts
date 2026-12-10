@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { GovernanceAssetContent, CodeAgentKnowledgeCitation } from "@t3tools/contracts";
 import { StageError } from "./StageDispatch.ts";
-import { knowledgeProjectScope } from "./KnowledgeVaultScope.ts";
+import { knowledgeProjectScope, visibleProjectAsset } from "./KnowledgeVaultScope.ts";
 
 type Db = SqlClient.SqlClient;
 type KnowledgeRow = {
@@ -92,7 +92,7 @@ export const captureKnowledgeContext = Effect.fn("CodeAgentKnowledge.captureCont
   const rows =
     input.routeVersion === 0
       ? yield* db<KnowledgeRow>`SELECT ${columns} FROM governance_asset a WHERE ${base}
-      AND a.project_scope IN ('',${yield* knowledgeProjectScope(db, input.projectId)})
+      AND a.project_scope IN ('',${yield* knowledgeProjectScope(db, input.projectId)}) AND ${visibleProjectAsset(db, input.projectId)}
       AND a.version=(SELECT MAX(b.version) FROM governance_asset b WHERE b.project_scope=a.project_scope AND b.asset_key=a.asset_key)
       ORDER BY a.project_scope,a.asset_key`
       : yield* db<KnowledgeRow>`SELECT ${columns} FROM governance_snapshot_entry e JOIN governance_asset a ON a.id=e.proposal_id

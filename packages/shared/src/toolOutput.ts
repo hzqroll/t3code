@@ -1,7 +1,9 @@
 import {
+  CodeAgentChatExcerptRef,
   isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
 } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import * as Predicate from "effect/Predicate";
 
 import {
@@ -30,6 +32,7 @@ const MAX_CONTENT_BLOCKS = 32;
 const MAX_ENVELOPE_DEPTH = 4;
 const MAX_ENVELOPE_NODES = 128;
 const encoder = new TextEncoder();
+const isKnowledgeExcerpt = Schema.is(CodeAgentChatExcerptRef);
 // Antigravity's terminal tool prefixes an `acp-mcp-call` result's stdout with timestamps and exit status.
 const TERMINAL_OUTPUT_MARKER = "\nCommand output:\n";
 
@@ -62,6 +65,7 @@ interface CompactToolOutput {
   guides?: Array<{ outcome: "started" | "running" | "failed" }>;
   checks?: Array<{ rerun: boolean }>;
   sentMessage?: string;
+  knowledgeExcerpt?: CodeAgentChatExcerptRef;
 }
 
 function readResult(value: unknown, budget: ResultReadBudget, depth = 0): ResultEnvelope {
@@ -192,6 +196,7 @@ export function compactDynamicToolOutput(
     ) {
       output.sentMessage = data.sentMessage;
     }
+    if (isKnowledgeExcerpt(data.knowledgeExcerpt)) output.knowledgeExcerpt = data.knowledgeExcerpt;
     const htmlRender = readHtmlRenderReference(data.htmlRender);
     if (htmlRender !== undefined) output.htmlRender = htmlRender;
     const mcpApp = readMcpAppReference(data[MCP_APP_OUTPUT_KEY]);
@@ -273,6 +278,19 @@ export function htmlRenderFromToolItem(item: {
   }
   const output = compactDynamicToolOutput(item.output);
   return output?.isError ? undefined : output?.htmlRender;
+}
+
+export function knowledgeExcerptFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}) {
+  if (
+    resolveT3McpToolId(item.toolName) !== "t3_capture_knowledge" &&
+    item.toolName !== OPENCODE_CODE_MODE_TOOL_NAME
+  )
+    return undefined;
+  const data = compactDynamicToolOutput(item.output);
+  return data?.isError ? undefined : data?.knowledgeExcerpt;
 }
 
 /** The text `send_to_user` showed the user, which clients render as the agent's own words. */

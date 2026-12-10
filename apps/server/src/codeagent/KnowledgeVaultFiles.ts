@@ -429,6 +429,20 @@ export async function discoverProjects(root: string): Promise<VaultProject[]> {
   return records.sort((a, b) => a.path.localeCompare(b.path));
 }
 
+const templateFields = {
+  "codeagent-id": "替换为条目的稳定标识",
+  decisionUse: "这个结论帮助决定什么",
+  applicability: "何时适用",
+  source: "来源及其版本或链接",
+};
+
+async function createCategoryFolders(root: string, base: string, scope: Scope) {
+  const groups = new Set(
+    CodeAgentKnowledgeCategoriesByScope[scope].map((type) => categoryGroups[type]),
+  );
+  for (const group of groups) await directory(root, [...segments(base), group], true);
+}
+
 export async function initializeVault(root: string) {
   await recoverFolder(root);
   await directory(root, [GlobalDirectory], true);
@@ -445,7 +459,7 @@ export async function initializeVault(root: string) {
         [
           "# 工程知识库",
           "在左侧文件树展开「通用知识」查阅跨项目的问题排查和验证方法。展开「项目知识」，在对应项目下查看模型与规则、架构与集成、验收与运行。",
-          "要增加条目，复制[知识卡模板](./维护/知识卡模板.md)到相应分类目录并填写。工作台会列出待审修改。",
+          "新增项目卡前，在工作台登记本地仓库，再到生成的项目文件夹中操作。复制[知识卡模板](./维护/知识卡模板.md)到分类目录，填写新标识、来源、适用条件和正文。保存后可点「同步知识库」，在待审列表核对并批准。",
           "[目录、类别与维护方法](./维护/维护约定.md)",
         ].join("\n\n"),
       ),
@@ -454,12 +468,9 @@ export async function initializeVault(root: string) {
       file: "维护/知识卡模板.md",
       text: renderMarkdown(
         {
-          "codeagent-id": "替换为条目的稳定标识",
+          ...templateFields,
           scope: "project",
           category: "business-rule",
-          decisionUse: "这个结论帮助决定什么",
-          applicability: "何时适用",
-          source: "来源及其版本或链接",
           created,
           tags: ["工程知识库"],
           status: "draft",
@@ -488,6 +499,8 @@ export async function initializeVault(root: string) {
   ];
   for (const page of pages) {
     if ((await statIfPresent(NodePath.join(root, page.file))) === null) {
+      if (page.file === "00 知识首页.md")
+        await createCategoryFolders(root, GlobalDirectory, "global");
       await replaceFile(root, page.file, null, page.text);
     }
   }
@@ -506,6 +519,7 @@ export async function writeProjectDescription(
     const name = parts.pop()!;
     const parent = (await directory(root, parts, true))!;
     await NodeFSP.mkdir(NodePath.join(parent, name));
+    await createCategoryFolders(root, projectPath, "project");
   }
   const previous: readonly unknown[] = Array.isArray(existing?.markdown.metadata.repositories)
     ? existing.markdown.metadata.repositories
@@ -540,24 +554,24 @@ export async function writeProjectDescription(
 const decodeKnowledge = Schema.decodeUnknownOption(CodeAgentKnowledgeContent);
 const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const keyPattern = /^[^\x00-\x1f\x7f]{1,200}$/u;
-function cardFromMarkdown(markdown: Markdown, relative: string, scope: Scope): VaultCard | null {
+function cardFromMarkdown(markdown: Markdown, relative: string, scope: Scope): VaultCard | string {
   const { metadata: meta, body } = markdown;
   const key = meta["codeagent-id"];
-  if (
-    typeof key !== "string" ||
-    !keyPattern.test(key) ||
-    key !== key.trim() ||
-    meta.scope !== scope
-  )
-    return null;
+  const placeholder = Object.entries(templateFields).find(
+    ([field, example]) => meta[field] === example,
+  );
+  if (placeholder) return `Replace the template value in ${placeholder[0]}.`;
+  if (typeof key !== "string" || !keyPattern.test(key) || key !== key.trim())
+    return "Set codeagent-id to a unique, stable identifier.";
+  if (meta.scope !== scope) return `Set scope to ${scope} for this folder.`;
   const requiredCommit = meta.requiredCommit ?? null;
   if (
     requiredCommit !== null &&
     (typeof requiredCommit !== "string" || !commit.test(requiredCommit))
   )
-    return null;
+    return "Use a full 40- or 64-character lowercase Git SHA for requiredCommit, or omit the field.";
   const validCategories: readonly unknown[] = CodeAgentKnowledgeCategoriesByScope[scope];
-  if (!validCategories.includes(meta.category)) return null;
+  if (!validCategories.includes(meta.category)) return `Use a valid ${scope} category.`;
   const capture =
     meta["codeagent-legacy"] === true &&
     meta.applicability === undefined &&
@@ -575,7 +589,8 @@ function cardFromMarkdown(markdown: Markdown, relative: string, scope: Scope): V
     source: meta.source,
     ...(capture ? { capture } : {}),
   });
-  if (content._tag === "None") return null;
+  if (content._tag === "None")
+    return "Check the body, source, applicability, and decisionUse fields.";
   return {
     scope,
     key,
@@ -590,6 +605,11 @@ function cardFromMarkdown(markdown: Markdown, relative: string, scope: Scope): V
 export async function scanCards(root: string, base: string, scope: Scope) {
   const cards: VaultCard[] = [];
   let invalid = 0;
+  const issues: string[] = [];
+  function report(path: string, reason: string) {
+    invalid++;
+    if (issues.length < 8) issues.push(`${path}: ${reason}`);
+  }
   async function walk(relative: string, depth: number) {
     if (depth > 16)
       throw new VaultFileError({ message: "Knowledge folders are nested too deeply." });
@@ -603,7 +623,7 @@ export async function scanCards(root: string, base: string, scope: Scope) {
         await walk(child, depth + 1);
       } else if (entry.name.toLowerCase().endsWith(".md")) {
         if (entry.isSymbolicLink()) {
-          invalid++;
+          report(child, "Use a regular Markdown file.");
           continue;
         }
         if (!entry.isFile()) continue;
@@ -611,21 +631,22 @@ export async function scanCards(root: string, base: string, scope: Scope) {
           const raw = await readRaw(NodePath.join(folder, entry.name));
           const markdown = raw === null ? null : parseMarkdown(raw);
           if (!markdown || !("codeagent-id" in markdown.metadata)) {
-            if (raw?.includes("codeagent-id:")) invalid++;
+            if (raw?.includes("codeagent-id:"))
+              report(child, "Check the YAML front matter and codeagent-id.");
             continue;
           }
           const card = cardFromMarkdown(markdown, child, scope);
-          if (card) cards.push(card);
-          else invalid++;
+          if (typeof card === "string") report(child, card);
+          else cards.push(card);
         } catch (error) {
           if (!isVaultFileError(error)) throw error;
-          invalid++;
+          report(child, error.message);
         }
       }
     }
   }
   await walk(base, 0);
-  return { cards: cards.sort((a, b) => a.path.localeCompare(b.path)), invalid };
+  return { cards: cards.sort((a, b) => a.path.localeCompare(b.path)), invalid, issues };
 }
 
 export async function writeCard(
@@ -634,11 +655,12 @@ export async function writeCard(
   released: Pick<VaultCard, "scope" | "key" | "content" | "requiredCommit"> & { version: number },
   previous: VaultCard | undefined,
   created: string,
+  approvedTitle?: string,
 ) {
   const { scope, key, content, version, requiredCommit } = released;
   const fallback = CodeAgentKnowledgeCategoriesByScope[scope][0];
   const category = content.capture?.category ?? fallback;
-  const title = content.body.split("\n", 1)[0]!.replace(/^#{1,6}\s+/u, "");
+  const title = approvedTitle?.trim() || content.body.split("\n", 1)[0]!.replace(/^#{1,6}\s+/u, "");
   const relative =
     previous?.path ??
     (await availableName(root, base + "/" + categoryGroups[category], nameOf(title), key, ".md"));

@@ -2,13 +2,13 @@ import * as Schema from "effect/Schema";
 import { CodeAgentRequestError, CodeAgentValidationCriterion } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
-import { knowledgeProjectScope } from "./KnowledgeVaultScope.ts";
+import { knowledgeProjectScope, visibleProjectAsset } from "./KnowledgeVaultScope.ts";
 
 type Db = SqlClient.SqlClient;
 
 export const visibleGovernanceAssets = (db: Db, projectId: string, knowledgeScope: string) => db`
   (a.project_scope='' OR a.project_scope=CASE WHEN json_extract(a.content,'$.kind')='knowledge'
-    THEN ${knowledgeScope} ELSE ${projectId} END)`;
+    THEN ${knowledgeScope} ELSE ${projectId} END) AND ${visibleProjectAsset(db, projectId)}`;
 
 export const conflict = (message: string) =>
   new CodeAgentRequestError({ reason: "stale-revision", message });

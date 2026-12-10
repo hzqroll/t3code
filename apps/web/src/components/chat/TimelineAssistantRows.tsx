@@ -1,3 +1,5 @@
+import { ChatKnowledgeReceipts } from "../codeagent/ChatKnowledgeReceipts";
+import { ChatKnowledgeCapture } from "../codeagent/ChatKnowledgeCapture";
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
 import { MessageId, type TurnItemId } from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
@@ -78,15 +80,20 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             <AssistantStatusBadge status="interrupted" />
           </div>
         ) : null}
-        {row.showAssistantMeta ? (
-          <AssistantMessageMeta
-            className="mt-1.5"
-            projectedItem={row.projectedItem}
-            message={row.message}
-            showCopyButton={row.showAssistantCopyButton}
-            copyStreaming={row.assistantCopyStreaming}
-          />
-        ) : null}
+        <ChatKnowledgeReceipts messageId={row.message.id} />
+        <div className="mt-1.5 flex items-center gap-2 opacity-0 transition-opacity duration-200 empty:hidden focus-within:opacity-100 group-hover/assistant:opacity-100 pointer-coarse:opacity-100">
+          {ctx.threadRef && !row.message.streaming && text.trim().length > 0 && (
+            <ChatKnowledgeCapture {...ctx.threadRef} messageId={row.message.id} />
+          )}
+          {row.showAssistantMeta && (
+            <AssistantMessageMeta
+              projectedItem={row.projectedItem}
+              message={row.message}
+              showCopyButton={row.showAssistantCopyButton}
+              copyStreaming={row.assistantCopyStreaming}
+            />
+          )}
+        </div>
       </div>
     </>
   );
@@ -100,6 +107,18 @@ export function SentMessageTimelineRow({
 }) {
   const ctx = use(TimelineRowCtx);
 
+  if (row.knowledgeExcerpt && ctx.threadRef) {
+    const excerpt = row.knowledgeExcerpt;
+    return (
+      <ChatKnowledgeCapture
+        {...ctx.threadRef}
+        messageId={excerpt.messageId}
+        start={excerpt.start}
+        end={excerpt.end}
+        selectedDigest={excerpt.sourceHash}
+      />
+    );
+  }
   return (
     <div className="min-w-0 px-1 py-0.5">
       <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
@@ -184,47 +203,33 @@ export function AssistantMetaTimelineRow({
   row: Extract<TimelineRow, { kind: "assistant-meta" }>;
 }) {
   return (
-    <div className="px-1">
+    <div className="mt-0.5 px-1">
       <AssistantMessageMeta
-        className="mt-0.5"
         projectedItem={row.projectedItem}
         message={row.message}
         showCopyButton={row.showAssistantCopyButton}
         copyStreaming={row.assistantCopyStreaming}
-        alwaysVisible
       />
     </div>
   );
 }
 
 function AssistantMessageMeta({
-  className,
   projectedItem,
   message,
   showCopyButton,
   copyStreaming,
-  alwaysVisible = false,
 }: {
-  className?: string;
   projectedItem?: Extract<TimelineRow, { kind: "message" }>["projectedItem"];
   message: ChatMessage;
   showCopyButton: boolean;
   copyStreaming: boolean;
-  alwaysVisible?: boolean;
 }) {
   const ctx = use(TimelineRowCtx);
   const m = useMessages();
 
   return (
-    <div
-      className={cn(
-        "flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200",
-        alwaysVisible
-          ? "opacity-100"
-          : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
-        className,
-      )}
-    >
+    <div className="flex items-center gap-2 text-xs tabular-nums">
       {projectedItem && projectedItem.item.status !== "completed" ? (
         <AssistantStatusBadge status={projectedItem.item.status} />
       ) : null}

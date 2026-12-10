@@ -28,6 +28,9 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 
+import { receiptFinding, ReceiptFindingFields } from "./KnowledgeEvidenceFields";
+import { KnowledgeCaptureEntry } from "./KnowledgeCaptureWorkbench";
+
 type Criterion = CodeAgentValidationRun["criterion"];
 type Run = (input: CodeAgentAcceptanceCommand) => void;
 type Plan = NonNullable<CodeAgentAcceptanceReport["plan"]>;
@@ -245,7 +248,19 @@ function Receipts({
   env,
   requestId,
   ids,
+  capture,
 }: {
+  capture?:
+    | {
+        projectId: string;
+        baselineId: string;
+        reportHash: string;
+        roundId: string;
+        links: NonNullable<CodeAgentAcceptanceReport["captureDrafts"]>;
+        run: Run;
+        disabled: boolean;
+      }
+    | undefined;
   env: EnvironmentId;
   requestId: string;
   ids: readonly string[];
@@ -266,6 +281,56 @@ function Receipts({
             {r.reason ?? r.status}
             {r.imageSha && <ReceiptImage env={env} id={r.id} sha={r.imageSha} />}
             {r.script && <pre className="whitespace-pre-wrap break-all">{r.script.output}</pre>}
+            {capture && (
+              <>
+                {capture.links
+                  .filter((l) => l.receiptId === r.id)
+                  .map((l) => (
+                    <KnowledgeCaptureEntry
+                      key={l.draftId}
+                      environmentId={env}
+                      projectId={capture.projectId}
+                      draftId={l.draftId}
+                    />
+                  ))}
+                <details>
+                  <summary className="cursor-pointer">
+                    <T>Draft project knowledge from this receipt</T>
+                  </summary>
+                  <form
+                    className="mt-2 grid gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      capture.run({
+                        action: "capture-receipt",
+                        requestId,
+                        commandId: newId(),
+                        baselineId: capture.baselineId,
+                        reportHash: capture.reportHash,
+                        finding: receiptFinding(
+                          new FormData(e.currentTarget),
+                          capture.roundId,
+                          r.id,
+                        ),
+                      });
+                    }}
+                  >
+                    {capture.links.some((link) => link.receiptId === r.id) && (
+                      <p className="text-sm text-muted-foreground">
+                        <T>
+                          For the same input, you can fill a missing expected action on an untouched
+                          draft. Open the linked draft to change a reviewed finding.
+                        </T>
+                      </p>
+                    )}
+                    <ReceiptFindingFields />
+                    <Button size="sm" type="submit" variant="outline" disabled={capture.disabled}>
+                      <T>Create or find knowledge draft</T>
+                    </Button>
+                  </form>
+                </details>
+              </>
+            )}
           </li>
         ))}
     </ul>
@@ -341,7 +406,11 @@ export function AcceptanceWorkbench({
   routeVersion,
   candidate,
   disabled,
+  projectId,
+  captureSupported,
 }: {
+  projectId?: string;
+  captureSupported?: boolean;
   env: EnvironmentId;
   requestId: string;
   routeVersion: number;
@@ -350,8 +419,13 @@ export function AcceptanceWorkbench({
 }) {
   const gt = useGT(),
     m = useMessages();
+  const [historyId, setHistoryId] = useState("");
+  const [marked, setMarked] = useState(false);
   const q = useEnvironmentQuery(
-    codeAgentAcceptanceRead({ environmentId: env, input: { requestId } }),
+    codeAgentAcceptanceRead({
+      environmentId: env,
+      input: { requestId, ...(historyId ? { baselineId: historyId } : {}) },
+    }),
     m,
   );
   const receiptList = useEnvironmentQueryRefresh(
@@ -383,13 +457,36 @@ export function AcceptanceWorkbench({
       {(q.error || error) && <p role="alert">{error || q.error}</p>}
       {state && (
         <>
-          <details key={state.baselineId ?? "new"} open={!state.plan || undefined}>
-            <summary>{gt`Acceptance baseline`}</summary>
-            <BaselineForm
-              {...{ state, run, requestId, routeVersion, candidate }}
-              disabled={disabled || busy}
-            />
-          </details>
+          {captureSupported && !!state.earlierBaselines?.length && (
+            <label className={caption}>
+              <T>Acceptance report</T>
+              <select
+                value={historyId}
+                onChange={(e) => {
+                  setHistoryId(e.target.value);
+                  setMarked(false);
+                  setShow(null);
+                }}
+                className="rounded-md border bg-background px-2 py-1"
+              >
+                <option value="">{gt`Current baseline`}</option>
+                {state.earlierBaselines.map((id) => (
+                  <option value={id} key={id}>
+                    {id}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {!historyId && (
+            <details key={state.baselineId ?? "new"} open={!state.plan || undefined}>
+              <summary>{gt`Acceptance baseline`}</summary>
+              <BaselineForm
+                {...{ state, run, requestId, routeVersion, candidate }}
+                disabled={disabled || busy}
+              />
+            </details>
+          )}
           {state.baselineId && state.plan && (
             <>
               <p>{state.plan.basis}</p>
@@ -401,7 +498,7 @@ export function AcceptanceWorkbench({
                   ))}
                 </ul>
               )}
-              {!state.decision && (
+              {!historyId && !state.decision && (
                 <Button
                   type="button"
                   size="sm"
@@ -435,7 +532,24 @@ export function AcceptanceWorkbench({
                     {show === r.id && (
                       <>
                         <p>{r.blockers.join(", ")}</p>
-                        <Receipts env={env} requestId={requestId} ids={r.receiptIds} />
+                        <Receipts
+                          env={env}
+                          requestId={requestId}
+                          ids={r.receiptIds}
+                          capture={
+                            captureSupported && projectId && state.baselineId && state.reportHash
+                              ? {
+                                  projectId,
+                                  baselineId: state.baselineId,
+                                  reportHash: state.reportHash,
+                                  roundId: r.id,
+                                  links: state.captureDrafts ?? [],
+                                  run,
+                                  disabled: disabled || busy,
+                                }
+                              : undefined
+                          }
+                        />
                       </>
                     )}
                   </li>
@@ -446,60 +560,84 @@ export function AcceptanceWorkbench({
                   {state.decision.decision} · {state.decision.note}
                 </p>
               ) : (
-                <form
-                  method="post"
-                  className="space-y-2"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const data = new FormData(e.currentTarget);
-                    const submitter = (e.nativeEvent as SubmitEvent).submitter;
-                    if (
-                      !(submitter instanceof HTMLButtonElement) ||
-                      !state.baselineId ||
-                      !state.reportHash
-                    )
-                      return;
-                    const decision = submitter.value;
-                    if (
-                      decision !== "approve" &&
-                      decision !== "return" &&
-                      decision !== "request-evidence"
-                    )
-                      return;
-                    run({
-                      action: "decide",
-                      requestId,
-                      baselineId: state.baselineId,
-                      reportHash: state.reportHash,
-                      decision,
-                      note: get(data, "note"),
-                      commandId: newId(),
-                    });
-                  }}
-                >
-                  <label className={caption}>
-                    <T>Final review note</T>
-                    <Textarea name="note" required maxLength={2000} />
-                  </label>
-                  <fieldset disabled={disabled || busy} className="flex flex-wrap gap-2">
-                    <Button
-                      type="submit"
-                      size="sm"
-                      value="approve"
-                      disabled={!!state.blockers.length}
-                    >
-                      <T>Approve candidate</T>
-                    </Button>
-                    <Button type="submit" size="sm" variant="outline" value="request-evidence">
-                      <T>Request evidence</T>
-                    </Button>
-                    <Button type="submit" size="sm" variant="outline" value="return">
-                      <T>Return candidate</T>
-                    </Button>
-                  </fieldset>
-                </form>
+                !historyId && (
+                  <form
+                    method="post"
+                    className="space-y-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const data = new FormData(e.currentTarget);
+                      const submitter = (e.nativeEvent as SubmitEvent).submitter;
+                      if (
+                        !(submitter instanceof HTMLButtonElement) ||
+                        !state.baselineId ||
+                        !state.reportHash
+                      )
+                        return;
+                      const decision = submitter.value;
+                      if (
+                        decision !== "approve" &&
+                        decision !== "return" &&
+                        decision !== "request-evidence"
+                      )
+                        return;
+                      const receiptId = get(data, "findingReceipt");
+                      const round = state.rounds.find((r) => r.receiptIds.includes(receiptId));
+                      if (marked && (!round || !get(data, "findingCondition"))) return;
+                      run({
+                        ...(marked && round
+                          ? { reusableConclusion: receiptFinding(data, round.id, receiptId) }
+                          : {}),
+                        action: "decide",
+                        requestId,
+                        baselineId: state.baselineId,
+                        reportHash: state.reportHash,
+                        decision,
+                        note: get(data, "note"),
+                        commandId: newId(),
+                      });
+                    }}
+                  >
+                    <label className={caption}>
+                      <T>Final review note</T>
+                      <Textarea name="note" required maxLength={2000} />
+                    </label>
+                    {captureSupported &&
+                      projectId &&
+                      state.rounds.some((r) => r.receiptIds.length) && (
+                        <>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={marked}
+                              onChange={(e) => setMarked(e.target.checked)}
+                            />{" "}
+                            <T>Capture a reusable finding with this decision</T>
+                          </label>
+                          {marked && <ReceiptFindingFields rounds={state.rounds} />}
+                        </>
+                      )}
+                    <fieldset disabled={disabled || busy} className="flex flex-wrap gap-2">
+                      <Button
+                        type="submit"
+                        size="sm"
+                        value="approve"
+                        disabled={!!state.blockers.length}
+                      >
+                        <T>Approve candidate</T>
+                      </Button>
+                      <Button type="submit" size="sm" variant="outline" value="request-evidence">
+                        <T>Request evidence</T>
+                      </Button>
+                      <Button type="submit" size="sm" variant="outline" value="return">
+                        <T>Return candidate</T>
+                      </Button>
+                    </fieldset>
+                  </form>
+                )
               )}
-              {state.decision?.decision === "approve" &&
+              {!historyId &&
+                state.decision?.decision === "approve" &&
                 state.decision.reportHash === state.reportHash &&
                 !state.blockers.length && (
                   <DeliveryPanel

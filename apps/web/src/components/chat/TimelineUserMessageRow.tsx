@@ -1,3 +1,5 @@
+import { ChatKnowledgeReceipts } from "../codeagent/ChatKnowledgeReceipts";
+import { ChatKnowledgeCapture } from "../codeagent/ChatKnowledgeCapture";
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
@@ -947,6 +949,9 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             variant="ghost"
           />
         )}
+        {ctx.threadRef && !row.message.streaming && row.message.text.trim() && (
+          <ChatKnowledgeCapture {...ctx.threadRef} messageId={row.message.id} />
+        )}
         {promptLink !== null && (
           <MessageCopyButton
             text={promptLink}
@@ -1177,6 +1182,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           </div>
         ) : null}
       </div>
+      <ChatKnowledgeReceipts messageId={row.message.id} />
       <UserMessageProjectedStatus row={row} />
       {!folded || expanded ? (
         <div

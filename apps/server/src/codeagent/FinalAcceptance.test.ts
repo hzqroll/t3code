@@ -21,6 +21,7 @@ import * as Vcs from "../vcs/VcsProcess.ts";
 import * as Database from "./Database.ts";
 import * as Git from "./DevelopmentGit.ts";
 import * as Review from "./Review.ts";
+import { getCaptureDraft, writeCaptureDraft } from "./KnowledgeCapture.ts";
 import * as Deployment from "./Deployment.ts";
 import * as Final from "./FinalAcceptance.ts";
 import { validation } from "./layers.ts";
@@ -156,7 +157,29 @@ it.live(
         expect(
           (yield* final.write(ordinary, decision(second.reportHash!)).pipe(Effect.flip)).reason,
         ).toBe("owner-required");
-        yield* final.write(owner, decision(second.reportHash!));
+        expect(second.captureDrafts).toEqual([]);
+        const marker = {
+          roundId: "second",
+          receiptId: second.rounds[1]!.receiptIds[0]!,
+          condition: "The confirmation button has been clicked",
+          expectedAction: "Disable it after successful submission",
+        };
+        const markedDecision = { ...decision(second.reportHash!), reusableConclusion: marker };
+        const capturedReport = yield* final.write(owner, markedDecision);
+        expect(capturedReport.captureDrafts).toHaveLength(1);
+        expect((yield* final.write(owner, markedDecision)).captureDrafts).toEqual(
+          capturedReport.captureDrafts,
+        );
+        expect(
+          (yield* final.write(owner, decision(second.reportHash!)).pipe(Effect.flip)).reason,
+        ).toBe("command-conflict");
+        const draft = yield* getCaptureDraft(
+          db,
+          "project",
+          capturedReport.captureDrafts![0]!.draftId,
+        );
+        expect(draft.source.actual).toContain("Done");
+        expect(draft.previewBody).toContain("Disable it after successful submission");
         const approved = yield* final.approved(owner, requestId);
         expect(approved.receiptIds).toHaveLength(2);
         expect(new Set(approved.receiptIds).size).toBe(2);
@@ -192,6 +215,173 @@ it.live(
           action: "run-round",
         });
         expect(failed.blockers).toContain("open-defect:0");
+        expect(failed.captureDrafts).toEqual([]);
+        const capture = {
+          action: "capture-receipt" as const,
+          requestId,
+          baselineId: next.baselineId!,
+          reportHash: failed.reportHash!,
+          commandId: CommandId.make("capture-failed"),
+          finding: {
+            roundId: "wrong-condition",
+            receiptId: failed.rounds[0]!.receiptIds[0]!,
+            condition: "The expected button label was changed",
+          },
+        };
+        const wrongReceipt = {
+          ...capture,
+          finding: { ...capture.finding, receiptId: approved.receiptIds[0]! },
+        };
+        expect((yield* final.write(owner, wrongReceipt).pipe(Effect.flip)).reason).toBe(
+          "stale-revision",
+        );
+        expect(
+          (yield* final
+            .write(owner, { ...capture, reportHash: second.reportHash! })
+            .pipe(Effect.flip)).reason,
+        ).toBe("stale-revision");
+        expect((yield* final.write(ordinary, capture).pipe(Effect.flip)).reason).toBe(
+          "owner-required",
+        );
+        for (const finding of [
+          { ...capture.finding, condition: "。。。" },
+          { ...capture.finding, expectedAction: "！！！" },
+        ]) {
+          expect(
+            (yield* final.write(owner, { ...capture, finding }).pipe(Effect.flip)).message,
+          ).toMatch(/letter, number, or symbol/);
+        }
+        const archived = yield* final.write(owner, capture);
+        expect(archived.blockers).toEqual(failed.blockers);
+        const again = yield* final.write(owner, {
+          ...capture,
+          commandId: CommandId.make("capture-again"),
+        });
+        expect(again.captureDrafts).toEqual(archived.captureDrafts);
+        const incomplete = yield* getCaptureDraft(
+          db,
+          "project",
+          archived.captureDrafts![0]!.draftId,
+        );
+        expect(incomplete.status).toBe("incomplete");
+        expect(incomplete.source.actual).toContain("diagnostic");
+        expect(incomplete.previewBody).toBe("");
+        const supplement = (id: string, expectedAction: string) => ({
+          ...capture,
+          commandId: CommandId.make(id),
+          finding: { ...capture.finding, expectedAction },
+        });
+        const supplemented = yield* final.write(
+          owner,
+          supplement("supply-action", "Examine the release receipt"),
+        );
+        expect(supplemented.captureDrafts).toEqual(archived.captureDrafts);
+        const updated = yield* getCaptureDraft(db, "project", incomplete.id);
+        expect(updated.content.expectedAction).toBe("Examine the release receipt");
+        expect(updated.revision).toBe(incomplete.revision + 1);
+        yield* final.write(owner, supplement("same-action", "Examine the release receipt"));
+        expect((yield* getCaptureDraft(db, "project", incomplete.id)).revision).toBe(
+          updated.revision,
+        );
+        const conflict = yield* final
+          .write(owner, supplement("other-action", "Accept automatically"))
+          .pipe(Effect.flip);
+        expect(conflict.message).toMatch(/existing draft/i);
+        const edited = yield* writeCaptureDraft(db, "project", owner.sessionId, {
+          action: "edit",
+          commandId: CommandId.make("correct-acceptance"),
+          projectId: "project",
+          draftId: updated.id,
+          expectedRevision: updated.revision,
+          content: { ...updated.content, title: "Owner corrected title", expectedAction: "" },
+        });
+        expect(
+          (yield* final
+            .write(owner, supplement("propose-new", "Verify manually"))
+            .pipe(Effect.flip)).message,
+        ).toMatch(/existing draft/i);
+        const ignored = yield* writeCaptureDraft(db, "project", owner.sessionId, {
+          action: "ignore",
+          commandId: CommandId.make("ignore-finding"),
+          projectId: "project",
+          draftId: edited.id,
+          expectedRevision: edited.revision,
+        });
+        expect(
+          (yield* final
+            .write(owner, supplement("after-ignore", "Verify manually"))
+            .pipe(Effect.flip)).message,
+        ).toMatch(/existing draft/i);
+        expect(yield* getCaptureDraft(db, "project", ignored.id)).toEqual(ignored);
+        const restored = yield* writeCaptureDraft(db, "project", owner.sessionId, {
+          action: "restore",
+          commandId: CommandId.make("restore-finding"),
+          projectId: "project",
+          draftId: ignored.id,
+          expectedRevision: ignored.revision,
+        });
+        const ready = yield* writeCaptureDraft(db, "project", owner.sessionId, {
+          action: "edit",
+          commandId: CommandId.make("confirm-finding"),
+          projectId: "project",
+          draftId: restored.id,
+          expectedRevision: restored.revision,
+          content: {
+            ...restored.content,
+            expectedAction: "Review in person",
+            decisionUse: "Confirm button label",
+          },
+        });
+        const published = yield* writeCaptureDraft(db, "project", owner.sessionId, {
+          action: "approve",
+          commandId: CommandId.make("publish-finding"),
+          projectId: "project",
+          draftId: ready.id,
+          expectedRevision: ready.revision,
+          reviewedHash: ready.reviewedHash,
+          confirm: true,
+        });
+        expect(
+          (yield* final
+            .write(owner, supplement("after-publish", "Ignore the label"))
+            .pipe(Effect.flip)).message,
+        ).toMatch(/existing draft/i);
+        expect((yield* getCaptureDraft(db, "project", published.id)).release).toEqual(
+          published.release,
+        );
+        const historic = yield* final.read(owner, { requestId, baselineId });
+        expect(historic.earlierBaselines).toContain(baselineId);
+        expect(historic.captureDrafts).toEqual(capturedReport.captureDrafts);
+        const concurrent = yield* Effect.forEach(
+          ["补齐编号", "退回"],
+          (expectedAction, i) =>
+            final
+              .write(owner, {
+                ...capture,
+                commandId: CommandId.make("concurrent-" + i),
+                finding: { ...capture.finding, condition: "0", expectedAction },
+              })
+              .pipe(Effect.result),
+          { concurrency: 2 },
+        );
+        expect(concurrent.filter((result) => result._tag === "Success")).toHaveLength(1);
+        expect(concurrent.filter((result) => result._tag === "Failure")).toHaveLength(1);
+        const beforeSwitch = {
+          ...capture,
+          commandId: CommandId.make("before-switch"),
+          finding: { ...capture.finding, condition: "Alternate input" },
+        };
+        yield* final.write(owner, beforeSwitch);
+        yield* db`INSERT INTO knowledge_vault_project(project_id,imported_project) VALUES('project','other-library')
+          ON CONFLICT(project_id) DO UPDATE SET imported_project=excluded.imported_project`;
+        const staleTarget = yield* final
+          .write(owner, {
+            ...beforeSwitch,
+            commandId: CommandId.make("after-switch"),
+            finding: { ...beforeSwitch.finding, expectedAction: "Review manually" },
+          })
+          .pipe(Effect.flip);
+        expect(staleTarget.message).toMatch(/project or target version changed/i);
         return {
           candidate: candidate.sha,
           baseline: frozen.baselineId,

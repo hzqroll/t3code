@@ -1129,6 +1129,11 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "capture-knowledge":
+      label = done
+        ? resolve(msg("Selected a knowledge excerpt"))
+        : resolve(msg("Tried to select a knowledge excerpt"));
+      break;
     case "send-to-user": {
       const count = selected.length;
       label = done

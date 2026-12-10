@@ -131,6 +131,32 @@ const reviewGuideInput = {
 };
 
 it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
+  it.effect("runs knowledge advice with no model tools or project settings", () =>
+    Effect.gen(function* () {
+      const output = {
+        disposition: "insufficient",
+        rationale: "Missing evidence",
+        suggestedBody: "",
+        references: [],
+        example: "No expected outcome for an empty number.",
+      };
+      const answer = yield* withFakeClaudeEnv(
+        {
+          output: JSON.stringify({ structured_output: output }),
+          expectedTools: "",
+          argsMustContain: "--setting-sources",
+        },
+        (service) =>
+          service.generateKnowledgeAdvice!({
+            cwd: process.cwd(),
+            prompt: "Review only the supplied evidence.",
+            modelSelection: reviewGuideInput.modelSelection,
+          }),
+      );
+      expect(answer).toEqual(output);
+    }),
+  );
+
   it.effect("reads a relative settings path for a review guide from the project folder", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

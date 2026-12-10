@@ -1,3 +1,6 @@
+import { ensureChatCaptureSchema } from "./KnowledgeChat.ts";
+import { ensureKnowledgeEvidenceSchema } from "./KnowledgeCaptureEvidence.ts";
+import { ensureCaptureSchema } from "./KnowledgeCapture.ts";
 import { ensureGovernanceSchema } from "./GovernanceSchema.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
@@ -127,6 +130,16 @@ const open = Effect.gen(function* () {
       )`;
       yield* sql`CREATE INDEX IF NOT EXISTS route_review_by_route ON route_review_attempt(request_id,route_version)`;
       yield* ensureGovernanceSchema(sql);
+      yield* ensureCaptureSchema(sql);
+      yield* sql`CREATE TABLE IF NOT EXISTS knowledge_capture_assist (
+        id TEXT PRIMARY KEY, draft_id TEXT NOT NULL REFERENCES knowledge_capture_draft,
+        project_id TEXT NOT NULL REFERENCES development_project, scope TEXT NOT NULL, reviewed_hash TEXT NOT NULL,
+        refs TEXT NOT NULL, model TEXT NOT NULL, status TEXT NOT NULL, advice TEXT, attempt INTEGER NOT NULL,
+        started_at INTEGER NOT NULL
+      )`;
+      yield* sql`CREATE INDEX IF NOT EXISTS knowledge_capture_assist_by_draft ON knowledge_capture_assist(project_id,draft_id,scope,started_at)`;
+      yield* ensureChatCaptureSchema(sql);
+      yield* ensureKnowledgeEvidenceSchema(sql);
     }),
   );
   return sql;

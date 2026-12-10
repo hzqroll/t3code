@@ -14,6 +14,7 @@ const decision = Schema.Literals(["approve", "return"]);
 const context = { requestId: id, routeVersion: PositiveInt };
 const command = { ...context, commandId: CommandId };
 const doc = { stage, revision: PositiveInt, bodyHash: hash };
+const documentExcerpt = Schema.Struct({ start: nonNegative, end: PositiveInt });
 export const CodeAgentGovernanceQuery = Schema.Struct({
   ...context,
   candidateSha: Schema.optionalKey(sha),
@@ -33,6 +34,8 @@ export const CodeAgentKnowledgeCategoriesByScope = {
     "operations",
   ],
 } as const;
+export const hasKnowledgeExcerptContent = (text: string) => /[\p{L}\p{N}\p{S}]/u.test(text);
+
 export const CodeAgentKnowledgeCategory = Schema.Literals([
   ...CodeAgentKnowledgeCategoriesByScope.global,
   ...CodeAgentKnowledgeCategoriesByScope.project,
@@ -80,7 +83,20 @@ export const CodeAgentGovernanceCommand = Schema.Union([
     expectedRevision: nonNegative,
     body: text,
   }),
-  Schema.Struct({ ...command, action: Schema.Literal("decide-document"), ...doc, decision, note }),
+  Schema.Struct({
+    ...command,
+    action: Schema.Literal("decide-document"),
+    ...doc,
+    decision,
+    note,
+    reusableConclusion: Schema.optionalKey(documentExcerpt),
+  }),
+  Schema.Struct({
+    ...command,
+    action: Schema.Literal("capture-document"),
+    ...doc,
+    excerpt: documentExcerpt,
+  }),
   Schema.Struct({ ...command, action: Schema.Literal("raise-question"), ...doc, question: text }),
   Schema.Struct({
     ...command,
@@ -168,6 +184,7 @@ export const CodeAgentGovernanceCommand = Schema.Union([
 export type CodeAgentGovernanceCommand = typeof CodeAgentGovernanceCommand.Type;
 const document = Schema.Struct({
   ...doc,
+  captureDraftIds: Schema.optionalKey(Schema.Array(id)),
   parentRequirement: Schema.NullOr(PositiveInt),
   body: text,
   decision: Schema.NullOr(decision),

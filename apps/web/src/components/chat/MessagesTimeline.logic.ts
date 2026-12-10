@@ -1,3 +1,4 @@
+import type { CodeAgentChatExcerptRef } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { msg, plural, part } from "gt-react";
 import {
@@ -705,6 +706,7 @@ type MessagesTimelineRowContent =
     }
   | {
       kind: "sent-message";
+      knowledgeExcerpt?: CodeAgentChatExcerptRef;
       id: string;
       createdAt: string;
       text: string;
@@ -2391,6 +2393,9 @@ export function deriveMessagesTimelineRows(
     if (timelineEntry.kind === "sent-message") {
       nextRows.push({
         kind: "sent-message",
+        ...(timelineEntry.knowledgeExcerpt
+          ? { knowledgeExcerpt: timelineEntry.knowledgeExcerpt }
+          : {}),
         id: timelineEntry.id,
         historyEndOrdinal: timelineEntry.historyOrdinal,
         createdAt: timelineEntry.createdAt,

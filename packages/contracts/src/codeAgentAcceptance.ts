@@ -6,7 +6,10 @@ const id = TrimmedNonEmptyString;
 const note = TrimmedNonEmptyString.check(Schema.isMaxLength(2000));
 const sha = Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/));
 const fingerprint = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
-export const CodeAgentAcceptanceQuery = Schema.Struct({ requestId: id });
+export const CodeAgentAcceptanceQuery = Schema.Struct({
+  requestId: id,
+  baselineId: Schema.optionalKey(id),
+});
 const conditions = Schema.Array(CodeAgentValidationCriterion).check(
   Schema.isMinLength(1),
   Schema.isMaxLength(24),
@@ -19,6 +22,12 @@ export const CodeAgentAcceptancePlan = Schema.Struct({
   targetRounds: Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 20 })),
 });
 const common = { requestId: id, commandId: CommandId };
+const finding = Schema.Struct({
+  roundId: id,
+  receiptId: id,
+  condition: note,
+  expectedAction: Schema.optionalKey(note),
+});
 export const CodeAgentAcceptanceCommand = Schema.Union([
   Schema.Struct({
     ...common,
@@ -34,6 +43,14 @@ export const CodeAgentAcceptanceCommand = Schema.Union([
     reportHash: fingerprint,
     decision: Schema.Literals(["approve", "return", "request-evidence"]),
     note,
+    reusableConclusion: Schema.optionalKey(finding),
+  }),
+  Schema.Struct({
+    ...common,
+    action: Schema.Literal("capture-receipt"),
+    baselineId: id,
+    reportHash: fingerprint,
+    finding,
   }),
 ]);
 export type CodeAgentAcceptanceCommand = typeof CodeAgentAcceptanceCommand.Type;
@@ -52,6 +69,8 @@ export const CodeAgentAcceptanceReport = Schema.Struct({
   repository: Schema.NullOr(id),
   reportHash: Schema.NullOr(fingerprint),
   rounds: Schema.Array(round),
+  earlierBaselines: Schema.optionalKey(Schema.Array(id)),
+  captureDrafts: Schema.optionalKey(Schema.Array(Schema.Struct({ receiptId: id, draftId: id }))),
   validRounds: Schema.Int,
   blockers: Schema.Array(Schema.String),
   decision: Schema.NullOr(

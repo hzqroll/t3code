@@ -1,7 +1,12 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { type ChatAttachment, type ModelSelection, TextGenerationError } from "@t3tools/contracts";
+import {
+  CodeAgentCaptureAdvice,
+  type ChatAttachment,
+  type ModelSelection,
+  TextGenerationError,
+} from "@t3tools/contracts";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
@@ -90,7 +95,11 @@ export const generatedThreadTitle = (raw: string) => {
     : Effect.succeed(title);
 };
 
-export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
+export function fromRunner(
+  name: string,
+  run: Runner,
+  toolFreeAdvice = false,
+): ProviderTextGeneration {
   const generateCommitMessage: ProviderTextGeneration["generateCommitMessage"] = Effect.fn(
     `${name}.generateCommitMessage`,
   )(function* (input) {
@@ -202,6 +211,20 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
   });
 
   return {
+    ...(toolFreeAdvice
+      ? {
+          generateKnowledgeAdvice: (input: {
+            cwd: string;
+            prompt: string;
+            modelSelection: ModelSelection;
+          }) =>
+            run({
+              ...input,
+              operation: "generateKnowledgeAdvice",
+              outputSchema: CodeAgentCaptureAdvice,
+            }),
+        }
+      : {}),
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

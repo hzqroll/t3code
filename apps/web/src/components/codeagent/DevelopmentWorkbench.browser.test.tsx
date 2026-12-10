@@ -156,7 +156,15 @@ it("updates knowledge in the open project and lets the owner bind and review a c
     ...bound,
     revisions: [],
     available: [
-      { scope: "project", key: "api", version: 3, path, content: edited, requiredCommit: null },
+      {
+        scope: "project",
+        key: "api",
+        title: "API review",
+        version: 3,
+        path,
+        content: edited,
+        requiredCommit: null,
+      },
     ],
   };
   const vault = Atom.make(AsyncResult.success<CodeAgentKnowledgeState>(emptyVault));
@@ -199,6 +207,10 @@ it("updates knowledge in the open project and lets the owner bind and review a c
       decision: "approve",
     },
   });
-  await library.getByText("Project knowledge · api · Version 3", { exact: true }).click();
+  await expect
+    .element(library.getByText("Project knowledge · Version 3", { exact: true }))
+    .toBeVisible();
+  await library.getByText("API review", { exact: true }).click();
+  await expect.element(library.getByText("api", { exact: true })).toBeVisible();
   await expect.element(library.getByText(edited.source, { exact: true })).toBeVisible();
 });

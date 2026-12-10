@@ -2,10 +2,14 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import {
+  AuthFilesystemReadScope,
+  AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
   AuthSessionId,
   CodeAgentAuthorResult,
   CommandId,
+  ThreadId,
+  MessageId,
   SourceControlProviderKind,
   type CodeAgentDevelopmentCommand,
   type Project,
@@ -315,11 +319,31 @@ it.effect(
         const discovered = yield* service.readKnowledge(owner, projectId);
         assert.deepEqual(discovered.available, []);
         assert.isTrue(discovered.revisions.some((entry) => entry.key === "confirmation-rule"));
+        assert.deepEqual(yield* service.publishedKnowledge(projectId), {
+          rootPath: vault,
+          status: discovered.status,
+          available: [],
+        });
+        assert.deepEqual(
+          (yield* service.knowledgeProjects()).find((item) => item.id === projectId),
+          { id: projectId, name: "Test" },
+        );
+        const unpaired = { ...owner, sessionId: AuthSessionId.make("unpaired") };
+        assert.equal(
+          (yield* service
+            .writeKnowledge(unpaired, { action: "sync", commandId: id("unpaired-sync"), projectId })
+            .pipe(Effect.flip)).reason,
+          "owner-required",
+        );
         yield* adopt(projectId, "confirmation-rule", "approve-knowledge");
         yield* adopt(projectId, "blocked-confirmation", "approve-blocked");
         yield* adopt(otherProject, "other-confirmation", "approve-other");
         yield* adopt(otherProject, "global-confirmation", "approve-global");
         yield* adopt(otherProject, "migration-check", "approve-unrelated");
+        assert.sameMembers(
+          (yield* service.publishedKnowledge(projectId)).available.map((item) => item.key),
+          ["confirmation-rule", "blocked-confirmation", "global-confirmation", "migration-check"],
+        );
         const alias = yield* send({
           ...create,
           commandId: id("alias-project"),
@@ -591,6 +615,49 @@ it.effect(
           result.candidate.sha,
         );
         assert.deepEqual(result.candidate.knowledgeSuggestions, [suggestion]);
+        const { items: drafts } = yield* service.captureList(owner, {
+          projectId,
+          requestId,
+          attemptId: author,
+          kind: "author",
+        });
+        assert.lengthOf(drafts, 1);
+        assert.equal(drafts[0]!.source.commit, result.candidate.sha);
+        assert.equal(
+          (yield* service.captureGet(owner, { projectId, draftId: drafts[0]!.id })).content
+            .decisionUse,
+          suggestion.capture.decisionUse,
+        );
+        assert.equal(
+          (yield* service.captureAuthor(owner, {
+            projectId,
+            requestId,
+            attemptId: author,
+            suggestionIndex: 0,
+          })).id,
+          drafts[0]!.id,
+        );
+        assert.lengthOf((yield* service.captureList(owner, { projectId })).items, 1);
+        assert.equal(
+          (yield* Effect.flip(service.captureProposals(unpaired, { projectId }))).reason,
+          "owner-required",
+        );
+        assert.equal(
+          (yield* Effect.flip(service.captureList(unpaired, { projectId }))).reason,
+          "owner-required",
+        );
+        assert.equal(
+          (yield* Effect.flip(service.captureGet(unpaired, { projectId, draftId: drafts[0]!.id })))
+            .reason,
+          "owner-required",
+        );
+        assert.equal(
+          (yield* Effect.flip(
+            service.captureReceipt(unpaired, { projectId, commandId: id("missing") }),
+          )).reason,
+          "owner-required",
+        );
+
         assert.lengthOf(yield* db`SELECT id FROM governance_asset`, 6);
         const reviewAttempt = yield* send({
           action: "start-reviewer",
@@ -802,6 +869,65 @@ it.effect(
         }>`SELECT result FROM development_attempt WHERE id=${upgrade}`;
         assert.notInclude(noCommit!.result, "sha");
         assert.notInclude(noCommit!.result, "knowledgeSuggestions");
+
+        yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT, project_id TEXT, deleted_at TEXT)`;
+        yield* sql`CREATE TABLE orchestration_v2_projection_messages(thread_id TEXT, message_id TEXT, payload_json TEXT, role TEXT, streaming INTEGER, updated_at TEXT)`;
+        yield* sql`CREATE TABLE projection_projects(project_id TEXT, workspace_root TEXT, deleted_at TEXT)`;
+        const ref = {
+          threadId: ThreadId.make("receipt-origin"),
+          messageId: MessageId.make("receipt-message"),
+        };
+        const excerpt = "Keep the original signing date.";
+        yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES(${ref.threadId},'host-project',NULL)`;
+        yield* sql`INSERT INTO orchestration_v2_projection_messages VALUES(${ref.threadId},${ref.messageId},${JSON.stringify({ text: excerpt })},'assistant',0,'2026-12-09')`;
+        const source = yield* service.chatSource(owner, ref);
+        const shared = yield* service.chatShare(owner, {
+          ...ref,
+          projectId,
+          start: 0,
+          sourceHash: source.sourceHash,
+          excerpt,
+          publicSource: "Signed delivery",
+        });
+        const query = { threadId: ref.threadId, messageIds: [ref.messageId] };
+        assert.deepEqual(
+          (yield* service.chatReceipts(owner, query)).map((r) => r.kind),
+          ["draft"],
+        );
+        const edited = yield* service.captureWrite(owner, {
+          action: "edit",
+          commandId: id("edit-chat-receipt"),
+          projectId,
+          draftId: shared.id,
+          expectedRevision: shared.revision,
+          content: {
+            ...shared.content,
+            applicability: "An archived receipt",
+            decisionUse: "Set the date",
+          },
+        });
+        yield* service.captureWrite(owner, {
+          action: "approve",
+          commandId: id("approve-chat-receipt"),
+          projectId,
+          draftId: edited.id,
+          expectedRevision: edited.revision,
+          reviewedHash: edited.reviewedHash,
+          confirm: true,
+        });
+        assert.deepEqual(yield* service.chatReceipts(owner, query), []);
+        const reader = {
+          ...unpaired,
+          scopes: [AuthOrchestrationReadScope, AuthFilesystemReadScope],
+        };
+        assert.deepEqual(
+          (yield* service.chatReceipts(reader, query)).map((r) => r.kind),
+          ["published"],
+        );
+        assert.deepEqual(
+          yield* service.chatReceipts({ ...reader, scopes: [AuthOrchestrationReadScope] }, query),
+          [],
+        );
       }).pipe(Effect.provide(testLayer));
     }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
 );

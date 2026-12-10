@@ -6,6 +6,7 @@ import { expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
   ChatImageAttachment,
+  MessageId,
   CommandId,
   EnvironmentId,
   NodeId,
@@ -421,6 +422,59 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
       ),
     ),
   ),
+);
+
+it.effect(
+  "opens an exact knowledge excerpt in the calling thread without sharing project data",
+  () => {
+    const id = MessageId.make("private-message");
+    const quoted = "Use the settlement date.";
+    const msg = {
+      id,
+      threadId,
+      createdBy: "user" as const,
+      creationSource: "web" as const,
+      runId: null,
+      nodeId: null,
+      role: "user" as const,
+      streaming: false,
+      text: "Private preamble. " + quoted,
+      attachments: [],
+      createdAt: DateTime.makeUnsafe(0),
+      updatedAt: DateTime.makeUnsafe(0),
+    };
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const call = (excerpt: string) =>
+        server
+          .callTool({ name: "t3_capture_knowledge", arguments: { messageId: id, excerpt } })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+      const result = yield* call(quoted);
+      const receipt = result.structuredContent;
+      expect(receipt).toMatchObject({ knowledgeExcerpt: { messageId: id, start: 18, end: 42 } });
+      expect(JSON.stringify(receipt)).not.toContain("Private preamble");
+      expect(declaredFailure(yield* call("Not in the message"))).toMatchObject({
+        code: "invalid_request",
+      });
+    }).pipe(
+      Effect.provide(
+        McpHttpServer.layerMessageToolkit.pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provideMerge(McpProviderSessions.layer),
+          Layer.provide(
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadShell: (t) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(t)),
+              getMessagesById: (t, ids) =>
+                Effect.succeed(new Map(t === threadId && ids.includes(id) ? [[id, msg]] : [])),
+            }),
+          ),
+        ),
+      ),
+    );
+  },
 );
 
 it.effect("captures send_to_user results for providers that drop MCP outputs", () =>

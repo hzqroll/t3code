@@ -27,7 +27,9 @@ export function HostStatus({
   dependencySupported = false,
   acceptanceSupported = false,
   developmentSupported = false,
+  captureSupported = false,
   knowledgeSupported = false,
+  knowledgeBrowseSupported = false,
 }: {
   host: Pick<EnvironmentPresentation, "environmentId" | "label" | "connection">;
   supported: boolean | null;
@@ -36,7 +38,9 @@ export function HostStatus({
   dependencySupported?: boolean;
   acceptanceSupported?: boolean;
   developmentSupported?: boolean;
+  captureSupported?: boolean;
   knowledgeSupported?: boolean;
+  knowledgeBrowseSupported?: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -107,7 +111,9 @@ export function HostStatus({
             dependencySupported={dependencySupported}
             acceptanceSupported={acceptanceSupported}
             developmentSupported={developmentSupported}
+            captureSupported={captureSupported}
             knowledgeSupported={knowledgeSupported}
+            knowledgeBrowseSupported={knowledgeBrowseSupported}
           />
         )}
     </>
@@ -175,8 +181,14 @@ export function CodeAgentWorkbench() {
               developmentSupported={
                 host.serverConfig?.environment.capabilities.codeAgentDevelopment === true
               }
+              captureSupported={
+                host.serverConfig?.environment.capabilities.codeAgentCapture === true
+              }
               knowledgeSupported={
                 host.serverConfig?.environment.capabilities.codeAgentKnowledge === true
+              }
+              knowledgeBrowseSupported={
+                host.serverConfig?.environment.capabilities.codeAgentKnowledgeBrowse === true
               }
               reviewSupported={host.serverConfig?.environment.capabilities.codeAgentReview === true}
             />

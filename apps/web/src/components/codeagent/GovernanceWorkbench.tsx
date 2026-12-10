@@ -8,7 +8,7 @@ import {
   type CodeAgentValidationReceipt,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { randomUUID } from "~/lib/utils";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -32,15 +32,27 @@ import {
   type KnowledgeRevision,
 } from "./GovernanceAssetDraft";
 
+import {
+  DocumentExcerptField,
+  HistoricalDocumentCapture,
+  selectDocumentExcerpt,
+  SelectableEvidenceText,
+} from "./KnowledgeEvidenceFields";
+import { KnowledgeCaptureEntry } from "./KnowledgeCaptureWorkbench";
 type DevelopmentOutcomes =
   CodeAgentDevelopmentState["projects"][number]["requests"][number]["outcomes"];
+type ProposalFocus = { readonly proposalId: string };
 type Props = {
+  focusedProposal?: ProposalFocus | undefined;
   env: EnvironmentId;
   requestId: string;
   routeVersion: number;
   route: "simple" | "full";
   disabled: boolean;
   outcomes: DevelopmentOutcomes;
+  projectId?: string;
+  captureSupported?: boolean;
+  historicalRoutes?: readonly number[];
 };
 type Action = CodeAgentGovernanceCommand extends infer C
   ? C extends CodeAgentGovernanceCommand
@@ -60,7 +72,9 @@ function DocumentStage({
   stage,
   state,
   send,
+  capture,
 }: {
+  capture?: { environmentId: EnvironmentId; projectId: string } | undefined;
   stage: Doc["stage"];
   state: CodeAgentGovernanceState;
   send: Submit;
@@ -70,6 +84,31 @@ function DocumentStage({
   const doc = versions[0];
   const title = stage === "requirement" ? gt`Requirement` : gt`Technical design`;
   const [note, setNote] = useState("");
+  const [marked, setMarked] = useState(false);
+  const [excerpt, setExcerpt] = useState({ text: "", start: -1 });
+  const selected = doc && selectDocumentExcerpt(doc.body, excerpt.text, excerpt.start);
+  const captures = (d: Doc) =>
+    capture && (
+      <div className="grid gap-2">
+        {(d.captureDraftIds ?? []).map((id) => (
+          <KnowledgeCaptureEntry key={id} {...capture} draftId={id} />
+        ))}
+        {d.decision === "approve" && (
+          <HistoricalDocumentCapture
+            body={d.body}
+            onCapture={(range) =>
+              send({
+                action: "capture-document",
+                stage: d.stage,
+                revision: d.revision,
+                bodyHash: d.bodyHash,
+                excerpt: range,
+              })
+            }
+          />
+        )}
+      </div>
+    );
   const ref = doc && { stage, revision: doc.revision, bodyHash: doc.bodyHash };
   return (
     <section className="grid gap-2">
@@ -84,8 +123,15 @@ function DocumentStage({
                 ? gt`Returned`
                 : gt`Pending decision`}
           </p>
-          <pre className="whitespace-pre-wrap break-words">{doc.body}</pre>
+          {capture && doc.decision === null ? (
+            <SelectableEvidenceText body={doc.body} onPick={setExcerpt} />
+          ) : (
+            (!capture || doc.decision !== "approve") && (
+              <pre className="whitespace-pre-wrap break-words">{doc.body}</pre>
+            )
+          )}
           {doc.note && <p>{doc.note}</p>}
+          {doc.decision === "approve" && captures(doc)}
         </>
       )}
       {(!doc || doc.decision === "return") && (
@@ -162,11 +208,39 @@ function DocumentStage({
             <T>Decision note</T>
             <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} />
           </label>
+          {capture && (
+            <>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={marked}
+                  onChange={(e) => setMarked(e.target.checked)}
+                />{" "}
+                <T>Capture a reusable conclusion with this approval</T>
+              </label>
+              {marked && (
+                <DocumentExcerptField
+                  body={doc.body}
+                  text={excerpt.text}
+                  onChange={(text) => setExcerpt({ text, start: -1 })}
+                />
+              )}
+            </>
+          )}
           <div className="flex gap-2">
             <Button
               size="sm"
               type="button"
-              onClick={() => send({ action: "decide-document", ...ref, decision: "approve", note })}
+              disabled={!!capture && marked && !selected}
+              onClick={() =>
+                send({
+                  action: "decide-document",
+                  ...ref,
+                  decision: "approve",
+                  note,
+                  ...(capture && marked && selected ? { reusableConclusion: selected } : {}),
+                })
+              }
             >
               <T>Approve revision</T>
             </Button>
@@ -197,8 +271,11 @@ function DocumentStage({
                     ? gt`Returned`
                     : gt`Pending decision`}
               </strong>
-              <pre className="whitespace-pre-wrap">{d.body}</pre>
+              {(!capture || d.decision !== "approve") && (
+                <pre className="whitespace-pre-wrap">{d.body}</pre>
+              )}
               <p>{d.note}</p>
+              {captures(d)}
             </article>
           ))}
         </details>
@@ -249,7 +326,9 @@ function AssetRecord({
   state,
   send,
   onRevise,
+  focus,
 }: {
+  focus?: ProposalFocus | undefined;
   p: Proposal;
   state: CodeAgentGovernanceState;
   send: Submit;
@@ -272,8 +351,23 @@ function AssetRecord({
   const comparison = state.comparisons.filter((c) => c.proposalId === p.id);
   const [note, setNote] = useState("");
   const [rows, setRows] = useState(2);
+  const original = useRef<HTMLDetailsElement>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reveal and focus the original DOM record after a navigation from the knowledge library.
+  useEffect(() => {
+    const node = original.current;
+    if (!node || !focus) return;
+    for (
+      let section: HTMLDetailsElement | null = node;
+      section;
+      section = section.parentElement?.closest("details") ?? null
+    ) {
+      section.open = true;
+    }
+    node.querySelector("summary")?.focus({ preventScroll: true });
+    node.scrollIntoView({ block: "nearest" });
+  }, [focus]);
   return (
-    <details className="rounded border p-2">
+    <details ref={original} className="rounded border p-2">
       <summary>
         <code className="break-all">{assetReference(p.scope, p.key, p.version)}</code>
         {p.version === null && <> · {gt`Proposal`}</>}
@@ -487,6 +581,79 @@ function AssetRecord({
   );
 }
 
+function HistoricalDocuments({
+  env,
+  projectId,
+  requestId,
+  version,
+}: {
+  env: EnvironmentId;
+  projectId: string;
+  requestId: string;
+  version: number;
+}) {
+  const m = useMessages();
+  const q = useEnvironmentQuery(
+    codeAgentGovernanceRead({ environmentId: env, input: { requestId, routeVersion: version } }),
+    m,
+  );
+  const send = useAtomCommand(codeAgentGovernanceWrite, { reportFailure: false });
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const docs = q.data?.documents.filter((doc) => doc.decision === "approve") ?? [];
+  return (
+    <fieldset disabled={busy} className="grid gap-2">
+      {(error || q.error) && <p role="alert">{error || q.error}</p>}
+      {q.data && !docs.length && (
+        <p>
+          <T>This route has no approved document revisions.</T>
+        </p>
+      )}
+      {docs.map((doc) => (
+        <article key={doc.stage + doc.revision} className="grid gap-2 rounded-md border p-2">
+          <strong>
+            {doc.stage === "requirement" ? <T>Requirement</T> : <T>Technical design</T>} · r
+            {doc.revision}
+          </strong>
+          {doc.captureDraftIds?.map((id) => (
+            <KnowledgeCaptureEntry
+              key={id}
+              environmentId={env}
+              projectId={projectId}
+              draftId={id}
+            />
+          ))}
+          <HistoricalDocumentCapture
+            body={doc.body}
+            onCapture={(range) => {
+              setBusy(true);
+              setError("");
+              void send({
+                environmentId: env,
+                input: {
+                  action: "capture-document",
+                  commandId: CommandId.make(randomUUID()),
+                  requestId,
+                  routeVersion: version,
+                  stage: doc.stage,
+                  revision: doc.revision,
+                  bodyHash: doc.bodyHash,
+                  excerpt: range,
+                },
+              }).then((response) => {
+                if (response._tag === "Failure")
+                  setError(formatEnvironmentQueryError(response.cause, m));
+                else q.refresh();
+                setBusy(false);
+              });
+            }}
+          />
+        </article>
+      ))}
+    </fieldset>
+  );
+}
+
 export function GovernanceWorkbench({
   env,
   requestId,
@@ -494,9 +661,15 @@ export function GovernanceWorkbench({
   route,
   disabled,
   outcomes,
+  projectId,
+  captureSupported,
+  focusedProposal,
+  historicalRoutes = [],
 }: Props) {
   const m = useMessages();
   const [candidateSha, setCandidateSha] = useState("");
+  const [historicalRoute, setHistoricalRoute] = useState<number | null>(null);
+  const gt = useGT();
   const query = useEnvironmentQuery(
     codeAgentGovernanceRead({
       environmentId: env,
@@ -543,6 +716,7 @@ export function GovernanceWorkbench({
       })
       .finally(() => setPending(false));
   };
+  const capture = captureSupported && projectId ? { environmentId: env, projectId } : undefined;
   const requirement = state?.documents.find((d) => d.stage === "requirement");
   const design = state?.documents.find((d) => d.stage === "design");
   return (
@@ -552,9 +726,21 @@ export function GovernanceWorkbench({
         <fieldset disabled={disabled || pending} className="grid gap-3">
           {route === "full" && (
             <>
-              <DocumentStage stage="requirement" state={state} send={send} />
+              <DocumentStage
+                key={"requirement-" + requirement?.revision}
+                stage="requirement"
+                state={state}
+                send={send}
+                capture={capture}
+              />
               {requirement?.decision === "approve" && (
-                <DocumentStage stage="design" state={state} send={send} />
+                <DocumentStage
+                  key={"design-" + design?.revision}
+                  stage="design"
+                  state={state}
+                  send={send}
+                  capture={capture}
+                />
               )}
               {design?.decision === "approve" &&
                 design.parentRequirement === requirement?.revision && (
@@ -564,7 +750,38 @@ export function GovernanceWorkbench({
                 )}
             </>
           )}
+          {capture && historicalRoutes.length > 0 && (
+            <div className="grid gap-2">
+              <label>
+                <T>Approved documents from an earlier route</T>
+                <select
+                  value={historicalRoute ?? ""}
+                  onChange={(e) =>
+                    setHistoricalRoute(e.target.value ? Number(e.target.value) : null)
+                  }
+                  className="ms-2 rounded-md border bg-background px-2 py-1"
+                >
+                  <option value="">{gt`Select a route revision`}</option>
+                  {historicalRoutes.map((v) => (
+                    <option value={v} key={v}>
+                      r{v}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {historicalRoute && (
+                <HistoricalDocuments
+                  key={historicalRoute}
+                  env={env}
+                  projectId={capture.projectId}
+                  requestId={requestId}
+                  version={historicalRoute}
+                />
+              )}
+            </div>
+          )}
           <GovernanceAssets
+            focusedProposal={focusedProposal}
             state={state}
             send={send}
             requestId={requestId}
@@ -584,6 +801,7 @@ function focusDraftKey(input: HTMLInputElement | null) {
 }
 
 export function GovernanceAssets({
+  focusedProposal,
   state,
   send,
   requestId,
@@ -592,6 +810,7 @@ export function GovernanceAssets({
   outcomes,
   onCandidateChange,
 }: {
+  focusedProposal?: ProposalFocus | undefined;
   state: CodeAgentGovernanceState;
   send: Submit;
   requestId: string;
@@ -623,7 +842,9 @@ export function GovernanceAssets({
     );
   };
   const proposalsById = new Map(state.proposals.map((p) => [p.id, p]));
-  const proposals = state.proposals.filter((p) => matches(p, p));
+  const proposals = state.proposals.filter(
+    (p) => focusedProposal?.proposalId === p.id || matches(p, p),
+  );
   const snapshot = state.snapshot.filter((entry) =>
     matches(entry, proposalsById.get(entry.proposalId)),
   );
@@ -676,7 +897,14 @@ export function GovernanceAssets({
           </label>
         </search>
         {proposals.map((p) => (
-          <AssetRecord key={p.id} p={p} state={state} send={send} onRevise={setRevision} />
+          <AssetRecord
+            focus={focusedProposal?.proposalId === p.id ? focusedProposal : undefined}
+            key={p.id}
+            p={p}
+            state={state}
+            send={send}
+            onRevise={setRevision}
+          />
         ))}
         {(filter || search.trim()) && proposals.length === 0 && snapshot.length === 0 && (
           <p role="status">
